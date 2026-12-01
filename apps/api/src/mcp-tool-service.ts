@@ -1,7 +1,7 @@
 import { requestPosterRender, readPosterRenderJob, posterRenderJob } from "./poster-render-service";
 import { applyPosterEdits, compilePosterMemo, posterCapabilities } from "./mcp-poster-tools";
 import { resolveObjectStorage } from "./object-storage";
-import { hasPosterDocumentMarker, parsePosterDocument, serializePosterDocument } from "@edgeever/shared";
+import { hasPosterDocumentMarker, parsePosterDocument, renderTemplateTitle, serializePosterDocument } from "@edgeever/shared";
 import { assertNotEncryptedNote, assertResourceTargetNotEncrypted, isEncryptedNoteMarkdown, redactEncryptedMemo, redactEncryptedNotesDeep } from "./encrypted-note-guard";
 import { redactSecretBlocksDeep } from "./secret-block-guard";
 import {
@@ -505,6 +505,7 @@ const callMcpToolUnredacted = async (
     }
     case "create_memo": {
       assertScope(auth, "write:memos");
+      const includeAllFormats = includeAllMemoFormats(args.format);
       const notebookId = getRequiredString(args.notebookId, "notebookId");
       assertNotebookAccess(notebookAccess, "write", notebookId, "create a memo");
       const actor = getAuditActor(c);
@@ -521,7 +522,10 @@ const callMcpToolUnredacted = async (
         updatedAt: getOptionalString(args.updatedAt) ?? undefined,
       }, actor, actorLabel, bind ?? undefined));
 
-      return { memo, ...(resourceIds.length ? { resources: await listResourcesForMemo(c.env.storage.db, auth.workspaceId, memo.id) } : {}) };
+      return {
+        memo: includeAllFormats ? memo : projectMcpMemo(memo),
+        ...(resourceIds.length ? { resources: await listResourcesForMemo(c.env.storage.db, auth.workspaceId, memo.id) } : {}),
+      };
     }
     case "create_resource_upload_url": {
       assertScope(auth, "write:resources");
@@ -759,6 +763,7 @@ const callMcpToolUnredacted = async (
     }
     case "update_memo": {
       assertScope(auth, "write:memos");
+      const includeAllFormats = includeAllMemoFormats(args.format);
       const memoId = getRequiredString(args.memoId, "memoId");
       if (notebookAccess.restricted) {
         const existing = await getMemoDetail(c.env.storage.db, auth.workspaceId, memoId);
@@ -834,7 +839,7 @@ const callMcpToolUnredacted = async (
       }
 
       return {
-        memo: result.memo,
+        memo: includeAllFormats ? result.memo : projectMcpMemo(result.memo),
         ...(resourceIds.length ? { resources: await listResourcesForMemo(c.env.storage.db, auth.workspaceId, memoId) } : {}),
       };
     }
@@ -1071,7 +1076,7 @@ const callMcpToolUnredacted = async (
           revisionId,
           getAuditActor(c),
           getActorLabel(c),
-          { getMemoDetail, getMemoDetailRow },
+          { getMemoDetail, getMemoDetailRow, updateMemoRecord },
         ),
       };
     }
@@ -1316,7 +1321,7 @@ const callMcpToolUnredacted = async (
       if (!template) throw new AppError("not_found", "Template not found", 404);
       const memo = await createMemoRecord(c.env.storage.db, auth.workspaceId, {
         notebookId: getRequiredString(args.notebookId, "notebookId"),
-        title: template.title ?? undefined,
+        title: template.title ? renderTemplateTitle(template.title, { templateName: template.name }) : undefined,
         contentMarkdown: template.contentMarkdown,
         tags: template.tags,
       }, getAuditActor(c), getActorLabel(c));

@@ -1,7 +1,7 @@
 import type { NotebookUpdateInput } from "@edgeever/shared";
 import { assertLocalMemoSnapshot } from "./local-memo-guard";
 import { localizeDefaultMemoTemplate } from "@edgeever/shared/memo-template-seeds";
-import { markdownToDoc, type MemoDetail, type MemoRevision, type MemoTemplate, type Notebook, type Resource, type ResourceListItem, type ResourceStorageSummary, type TagSummary, type TiptapDoc } from "@edgeever/shared";
+import { getBrowserTimeZone, markdownToDoc, renderTemplateTitle, type MemoDetail, type MemoRevision, type MemoTemplate, type Notebook, type Resource, type ResourceListItem, type ResourceStorageSummary, type TagSummary, type TiptapDoc } from "@edgeever/shared";
 import { api } from "@/lib/api";
 import {
   getLocalMemo,
@@ -59,13 +59,14 @@ export type EdgeEverRepository = {
   createNotebook(input: { name: string; parentId?: string | null }): Promise<{ notebook: Notebook }>;
   updateNotebook(notebookId: string, input: NotebookUpdateInput): Promise<{ notebook: Notebook }>;
   deleteNotebook(notebookId: string): Promise<{ ok: true }>;
+  trashNotebook(notebookId: string): Promise<{ ok: true }>;
   restoreNotebook(notebookId: string): Promise<{ notebook: Notebook }>;
   listTemplates(): Promise<{ templates: MemoTemplate[] }>;
   createTemplate(input: { name: string; description?: string | null; memoId?: string; title?: string | null; contentMarkdown?: string; tags?: string[] }): Promise<{ template: MemoTemplate }>;
   updateTemplate(templateId: string, input: { name?: string; description?: string | null; title?: string | null; contentMarkdown?: string; tags?: string[] }): Promise<{ template: MemoTemplate }>;
   deleteTemplate(templateId: string): Promise<{ ok: true }>;
   /** With `locale`, an unedited default template is used in that UI language. */
-  useTemplate(templateId: string, notebookId: string, locale?: string): Promise<{ memo: MemoDetail }>;
+  useTemplate(templateId: string, notebookId: string, locale?: string, timeZone?: string): Promise<{ memo: MemoDetail }>;
   uploadMemoResource(memoId: string, file: File): Promise<{ resource: Resource }>;
   readResource(resourceId: string): Promise<Blob>;
   updateResource(resourceId: string, file: File, expectedContentHash: string): Promise<{ resource: Resource }>;
@@ -260,8 +261,19 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
   },
 
   async deleteNotebook(notebookId) {
-    const notebookIds = await deleteLocalNotebookTree(scope, notebookId);
-    await queueLocalAction(scope, "notebook.delete", notebookId, { notebookId, notebookIds });
+    await localDb.transaction("rw", [localDb.memos, localDb.notebooks, localDb.syncQueue], async () => {
+      const notebookIds = await deleteLocalNotebookTree(scope, notebookId);
+      await queueLocalAction(scope, "notebook.delete", notebookId, { notebookId, notebookIds });
+    });
+    window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
+    return { ok: true as const };
+  },
+
+  async trashNotebook(notebookId) {
+    await localDb.transaction("rw", [localDb.memos, localDb.notebooks, localDb.syncQueue], async () => {
+      const notebookIds = await deleteLocalNotebookTree(scope, notebookId, true);
+      await queueLocalAction(scope, "notebook.trash", notebookId, { notebookId, notebookIds });
+    });
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return { ok: true as const };
   },
@@ -307,26 +319,32 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return { ok: true as const };
   },
-  useTemplate: async (templateId, notebookId, locale) => {
+  useTemplate: async (templateId, notebookId, locale, timeZone) => {
+    const resolvedTimeZone = timeZone ?? getBrowserTimeZone();
     const stored = (await listLocalTemplates(scope)).templates.find((candidate) => candidate.id === templateId);
     const template = stored && locale ? localizeDefaultMemoTemplate(stored, locale) : stored;
     if (!template) {
       if (isOffline()) throw new Error("Template is not available offline");
-      const result = await api.useTemplate(templateId, notebookId, locale);
+      const result = await api.useTemplate(templateId, notebookId, locale, resolvedTimeZone);
       await putLocalMemo(scope, result.memo);
       return result;
     }
+    const renderedTitle = renderTemplateTitle(template.title, {
+      locale,
+      timeZone: resolvedTimeZone,
+      templateName: template.name,
+    });
     const { createLocalMemo } = await import("@/lib/local-mirror");
     const memo = await createLocalMemo(scope, {
       notebookId,
-      title: template.title ?? "",
+      title: renderedTitle,
       contentMarkdown: template.contentMarkdown,
       tags: template.tags,
     });
     await queueMemoCreate(scope, {
       temporaryId: memo.id,
       notebookId,
-      title: template.title ?? "",
+      title: renderedTitle,
       contentMarkdown: template.contentMarkdown,
       tags: template.tags,
       createdAt: memo.createdAt,
@@ -607,9 +625,11 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
   },
 
   async restoreMemo(memoId) {
-    await restoreLocalMemo(scope, memoId);
-    await queueMemoRestore(scope, { memoId });
-    const memo = await getLocalMemo(scope, memoId);
+    const memo = await localDb.transaction("rw", [localDb.memos, localDb.notebooks, localDb.syncQueue], async () => {
+      await restoreLocalMemo(scope, memoId);
+      await queueMemoRestore(scope, { memoId });
+      return getLocalMemo(scope, memoId);
+    });
     if (!memo) throw new Error("Memo is not available in the local mirror");
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return { memo, queued: true };
