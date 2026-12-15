@@ -44,6 +44,8 @@ await context.ui.openNote(noteId, { search: "New task" }); // requires ui:naviga
 
 Bulk-indexing plugins can page through `context.notes.queryContent()`. The API also exposes workspace templates, full live-editor reads and range edits, template mutation events, and programmatic opening of a plugin's own registered panels.
 
+AI plugins can call `context.ai.status()` and `context.ai.generate({ system, prompt, maxOutputTokens, signal })` without handling credentials. On Web and in built-in Agent mode, EdgeEver calls the workspace's default AI model directly. On Desktop when Local Agent (ACP) mode is selected, `status()` and `generate()` follow the selected local ACP agent using serialized, one-shot, text-only prompts (with note MCP disabled and ACP tool permission prompts rejected); local agent errors surface directly without silently falling back to the built-in model.
+
 Speech plugins can transcribe a note attachment with `context.ai.transcribeResource(noteId, resourceId)`, or pass an audio/video `Blob` or `File` to `context.ai.transcribeMedia(media)`. EdgeEver extracts audio on the client and calls the user's configured speech provider directly. Neither method accepts a media URL or returns the provider credential.
 
 Dashboard and workflow panels can ask EdgeEver to render system chrome (header actions, search, tabs, selects, empty states) through `mount` context `shell.set()`, while the plugin keeps owning the body DOM.
@@ -77,3 +79,14 @@ await context.tables.edit(noteId, {
 Use `dryRun: true` to preview batches without saving. Schema changes that affect populated cells additionally require `allowDataChanges: true`. Generic Markdown writes to special notes throw `STRUCTURED_NOTE_REQUIRED`; title/tag updates preserve their original body. Use `context.posters.get()` / `edit()` for element patches, layers, groups, and canvas changes, and `context.infographics.get()` / `edit()` for nested data, template, and theme changes. Both expose `capabilities()` and require the same revision/hash/snapshot baseline. Locked poster elements are protected; infographic changes must round-trip through the existing AntV parser without losing unrequested values or styles. See the [structured note guide](../../docs/plugin-development.md#reading-and-editing-structured-notes) for operations, limits, and migration errors.
 
 Plugin writes use transactional local snapshot checks and refuse to reset unresolved sync conflicts. Desktop hosts must support the guarded native save method; older hosts throw `HOST_UPGRADE_REQUIRED` rather than falling back to an unguarded write. Native content, history, and outbox changes commit together. Cloud history retains the existing snapshot interval.
+
+Code-free theme packages use `ThemeManifest` (`themeApiVersion: "1"`) with `modes`, optional `common` shared tokens, mode-specific `light`/`dark` blocks, safe typography/layout bounds, and forward-compatible parsing (pass `{ strictThemeTokens: true }` for authoring/submission checks). Use `defineTheme()`, `resolveThemeTokens(theme, appearance)`, and `getThemeContrastWarnings(tokens)` to author and audit palettes against WCAG AA contrast thresholds:
+
+```ts
+const current = context.ui.theme.get();
+const unsubscribe = context.events.on("theme.changed", ({ appearance, activeThemeId, applied, tokens }) => {
+  // React to light/dark switches or active extension theme changes
+});
+```
+
+See the full [Plugin Development Guide](../../docs/plugin-development.md) ([简体中文](../../docs/plugin-development.zh-CN.md)) for all namespaces, events, error codes, and theme tokens.

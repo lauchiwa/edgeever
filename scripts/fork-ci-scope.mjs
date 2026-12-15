@@ -22,15 +22,8 @@ export const isDocumentation = (file) => /^(?:docs\/[^\0]+|[^/]+)\.md$/.test(fil
 // scripts/fork-ci-scope.test.mjs fails when a read is missing from this list.
 export const READ_DOCS = new Set([
   "AGENTS.md",
-  "README.de.md",
-  "README.es.md",
-  "README.fr.md",
-  "README.ja.md",
   "README.md",
-  "README.pl-PL.md",
-  "README.ru.md",
   "README.zh-CN.md",
-  "README.zh-TW.md",
   "docs/agent-deploy-cloudflare.md",
   "docs/agent-deploy-cloudflare.zh-CN.md",
   "docs/best-practices.md",
@@ -47,8 +40,18 @@ export const READ_DOCS = new Set([
   "docs/note-migration-guide.md",
   "docs/plugin-development.md",
   "docs/plugin-development.zh-CN.md",
+  "docs/readme/README.de.md",
+  "docs/readme/README.es.md",
+  "docs/readme/README.fr.md",
+  "docs/readme/README.ja.md",
+  "docs/readme/README.pl-PL.md",
+  "docs/readme/README.ru.md",
+  "docs/readme/README.vi.md",
+  "docs/readme/README.zh-TW.md",
   "docs/self-hosting-architecture.md",
   "docs/self-hosting-architecture.zh-CN.md",
+  "docs/sponsor.md",
+  "docs/sponsor.zh-CN.md",
 ]);
 
 const run = (reason) => ({ run: true, reason });

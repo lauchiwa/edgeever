@@ -1,6 +1,6 @@
 import { ApiRequestError, type createEdgeEverClient } from "@edgeever/client";
 import { DEFAULT_MEMO_TITLE, createMemoLinkHref, type MemoDetail } from "@edgeever/shared";
-import { IMPORT_DESTINATION_RESULT_KEY, MARKDOWN_DESTINATION_REQUIRED, type ImportIndex, type ImportNotebook, type ImportNote, type ImportNoteResult, type ImportReader, type ImportRunResult, type ImportIssue } from "@edgeever/shared/note-import/types";
+import { importsIntoNotebook, IMPORT_DESTINATION_RESULT_KEY, MARKDOWN_DESTINATION_REQUIRED, type ImportIndex, type ImportNotebook, type ImportNote, type ImportNoteResult, type ImportReader, type ImportRunResult, type ImportIssue } from "@edgeever/shared/note-import/types";
 import { indexItems } from "../../../../../packages/shared/src/note-import/index-store";
 import { findImportReferences, rewriteImportMarkdown } from "../../../../../packages/shared/src/note-import/references";
 import { resourceLinkToMarkdown } from "../../../../../packages/shared/src/resource-links";
@@ -37,7 +37,8 @@ export const executeNoteImport = async (input: {
   signal?.throwIfAborted();
   const capabilities = await client.getImportCapabilities();
   if (capabilities.protocolVersion !== 1 || !capabilities.formats.includes(reader.format)) throw new Error("unsupportedImportServer");
-  if (reader.format === "markdown" && !input.parentId && await index.get("alias", MARKDOWN_DESTINATION_REQUIRED)) throw new Error("chooseMarkdownDestination");
+  const directToNotebook = importsIntoNotebook(reader.format);
+  if (directToNotebook && !input.parentId && (reader.format !== "markdown" || await index.get("alias", MARKDOWN_DESTINATION_REQUIRED))) throw new Error("chooseMarkdownDestination");
   if (input.parentId && !(await client.listNotebooks()).notebooks.some(nb => nb.id === input.parentId)) throw new Error("missingParent");
   let boundDestination = await index.get<{ id: string | null }>("folderResult", IMPORT_DESTINATION_RESULT_KEY);
   if (boundDestination && boundDestination.id !== (input.parentId ?? null)) throw new Error("destinationChanged");
@@ -47,12 +48,12 @@ export const executeNoteImport = async (input: {
     await index.put("folderResult", IMPORT_DESTINATION_RESULT_KEY, destination);
     boundDestination = destination;
   };
-  if (reader.format !== "markdown") await bindDestination();
+  if (!directToNotebook) await bindDestination();
   const folders = await index.count("notebook");
   let foldersDone = 0;
   const ensureFolder = async (key: string): Promise<string> => {
     signal?.throwIfAborted();
-    if (!key && reader.format === "markdown" && input.parentId) return input.parentId;
+    if (!key && directToNotebook && input.parentId) return input.parentId;
     const resultKey = `folder:${key}`;
     const existing = await index.get<FolderResult>("folderResult", resultKey);
     if (existing?.uncertain) throw new Error("uncertainNotebook");
@@ -145,9 +146,17 @@ export const executeNoteImport = async (input: {
             createBodyRejected = item?.status === "failed" && /^D1_ERROR:.*\bSQLITE_TOOBIG\b/.test(item.error ?? "");
             throw new Error(createBodyRejected ? "noteBodyTooLarge" : item?.error || "createFailed");
           }
-          if (item.status === "skipped" && (item.memo.contentMarkdown !== original || item.memo.title !== (note.title.trim() || DEFAULT_MEMO_TITLE) || JSON.stringify(item.memo.tags) !== JSON.stringify(note.tags))) throw conflict();
+          if (reader.format !== "spreadsheet" && item.status === "skipped" && (item.memo.contentMarkdown !== original || item.memo.title !== (note.title.trim() || DEFAULT_MEMO_TITLE) || JSON.stringify(item.memo.tags) !== JSON.stringify(note.tags))) throw conflict();
           state = { key: note.key, path: note.path, memo: memoBaseline(item.memo), urls: {}, complete: false };
-          await index.put("result", note.key, state);
+          if (reader.format !== "spreadsheet") await index.put("result", note.key, state);
+        }
+        // The creation receipt covers the whole worksheet, including on retry.
+        // Its hydrated shared-record projection can differ from the input Markdown.
+        if (reader.format === "spreadsheet") {
+          await recordCompletion(state, false);
+          notesProcessed++;
+          onProgress?.({ phase: "notes", path: note.path, completed: notesProcessed, total });
+          continue;
         }
         if (state.uncertain && !state.intendedMarkdown) throw new Error("uncertainResource");
         // Linked notes without uploads can defer the revision read to the link update.

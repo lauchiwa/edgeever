@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createEdgeEverClient } from "./index.ts";
-import { probeAiProviderCors } from "./ai-direct-stream.ts";
+import { isAiCorsFailure, probeAiProviderCors } from "./ai-direct-stream.ts";
 
 describe("direct AI generation client", () => {
   test("prepares on the instance then streams from the model provider", async () => {
@@ -49,6 +49,37 @@ describe("direct AI generation client", () => {
     ]);
     expect(events.filter((event) => event.type === "text-delta").map((event) => event.text).join("")).toBe("Hello world");
     expect(events.at(-1)).toMatchObject({ type: "finish", outputTokens: 2 });
+  });
+
+  test("gateway rejection events carry the response body reason, not just the status", async () => {
+    const client = createEdgeEverClient({
+      baseUrl: "https://notes.example",
+      directAiGeneration: true,
+      fetch: async () => Response.json({
+        provider: "anthropic",
+        baseUrl: "https://ai.example:91/v1",
+        apiKey: "gw-key",
+        modelId: "GLM-5.3-Flash",
+        system: "Summarize",
+        prompt: "Body",
+        maxOutputTokens: 32,
+        resultBoundary: { start: "<r>", end: "</r>" },
+      }),
+      providerFetch: async () => new Response(
+        JSON.stringify({ error: { code: "", message: "分组 svip 下模型 GLM-5.3-Flash 无可用渠道", type: "new_api_error" } }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      ),
+    });
+    const events = [];
+    await client.streamAiGeneration(
+      { action: "summarize", title: "Note", contentMarkdown: "Body" },
+      { onEvent: (event) => events.push(event) },
+    );
+    const failure = events.find((event) => event.type === "error");
+    expect(failure).toMatchObject({
+      code: "ai_generation_failed",
+      message: "HTTP 503: 分组 svip 下模型 GLM-5.3-Flash 无可用渠道",
+    });
   });
 
   test("browser network failures never call instance generation or probe the model twice", async () => {
@@ -185,5 +216,15 @@ describe("AI provider CORS probe", () => {
     await expect(probeAiProviderCors(openaiTarget, async () => {
       throw new DOMException("The operation was aborted.", "AbortError");
     }, signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("isAiCorsFailure", () => {
+  test("matches browser network/CORS TypeErrors but rejects non-network TypeErrors (#961)", () => {
+    expect(isAiCorsFailure(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isAiCorsFailure(new TypeError("Load failed"))).toBe(true);
+    expect(isAiCorsFailure(new TypeError("NetworkError when attempting to fetch resource."))).toBe(true);
+    expect(isAiCorsFailure(new TypeError("crypto.randomUUID is not a function"))).toBe(false);
+    expect(isAiCorsFailure(new TypeError("Cannot read properties of undefined (reading 'id')"))).toBe(false);
   });
 });

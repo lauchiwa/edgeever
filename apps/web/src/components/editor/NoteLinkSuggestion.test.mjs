@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test";
-import { createElement } from "react";
+import { afterEach, describe, expect, test } from "bun:test";
+import { act, createElement, createRef } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TextSelection } from "@tiptap/pm/state";
 import { formatMemoCreatedAtLabel } from "../../../../../packages/shared/src/memo-title.ts";
-import { ensureTestWindowDom } from "../../lib/restore-test-global.mjs";
+import { ensureTestWindowDom, restoreTestGlobal } from "../../lib/restore-test-global.mjs";
 import {
   NoteLinkSuggestion,
   filterNoteLinkSuggestions,
@@ -150,6 +152,41 @@ describe("note link suggestion", () => {
     editor.destroy();
   });
 
+  test("inserts a section link with formatted title and heading anchor", () => {
+    ensureTestWindowDom();
+    const editor = new Editor({
+      extensions: [StarterKit],
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "@项目#部署" }] }],
+      },
+    });
+
+    insertSuggestedNoteLink({
+      editor,
+      item: memo({ id: "target" }),
+      heading: "部署步骤",
+      labels,
+      range: { from: 1, to: 7 },
+    });
+
+    expect(editor.getJSON().content[0].content).toEqual([{
+      type: "text",
+      marks: [{
+        type: "link",
+        attrs: {
+          href: "#memo=target&heading=%E9%83%A8%E7%BD%B2%E6%AD%A5%E9%AA%A4",
+          target: "_blank",
+          rel: "noopener noreferrer nofollow",
+          class: "edgeever-note-link",
+          title: null,
+        },
+      }],
+      text: "项目笔记 · 部署步骤",
+    }]);
+    editor.destroy();
+  });
+
   test("shows the creation-time label for untitled notes in the @ suggestion list", () => {
     const first = formatMemoCreatedAtLabel("2026-11-06T16:03:05.000Z", "en-US");
     const second = formatMemoCreatedAtLabel("2026-11-06T16:03:47.000Z", "en-US");
@@ -176,5 +213,194 @@ describe("note link suggestion", () => {
       labels,
     }));
     expect(html).toContain("无标题笔记");
+  });
+
+  describe("keyboard navigation scroll behavior", () => {
+    const globals = ["window", "document", "ResizeObserver", "requestAnimationFrame", "cancelAnimationFrame", "IS_REACT_ACT_ENVIRONMENT"];
+    const originals = new Map(globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    let root;
+
+    afterEach(async () => {
+      if (root) await act(async () => root.unmount());
+      root = undefined;
+      for (const [key, descriptor] of originals) {
+        if (key === "window") {
+          restoreTestGlobal(key, descriptor?.value);
+        } else if (descriptor) {
+          Object.defineProperty(globalThis, key, descriptor);
+        } else {
+          delete globalThis[key];
+        }
+      }
+    });
+
+    test("scrolls selected note item into view on ArrowDown/ArrowUp without jumping on hover", async () => {
+      const { window } = parseHTML("<!DOCTYPE html><html><head></head><body><div id='root'></div></body></html>");
+      Object.defineProperty(window.document, "activeElement", { configurable: true, value: window.document.body });
+      globalThis.window = window;
+      globalThis.document = window.document;
+      globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+      globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+      globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+      const scrolled = [];
+      window.Element.prototype.scrollIntoView = function scrollIntoView(options) {
+        scrolled.push({ value: this.getAttribute("data-value"), options });
+      };
+
+      const items = Array.from({ length: 15 }, (_, index) => memo({
+        id: `memo-${index + 1}`,
+        title: `Note ${index + 1}`,
+        createdAt: "2026-11-06T16:03:05.000Z",
+      }));
+      const menuRef = createRef();
+      const picked = [];
+      const container = window.document.getElementById("root");
+      root = createRoot(container);
+
+      const flushFrame = () => act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      await act(async () => {
+        root.render(createElement(NoteLinkSuggestion, {
+          ref: menuRef,
+          items,
+          command: (item) => picked.push(item.id),
+          labels,
+        }));
+      });
+      await flushFrame();
+      scrolled.length = 0;
+
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowDown" } })).toBe(true);
+      });
+      await flushFrame();
+      expect(scrolled).toEqual([{ value: "memo-2", options: { block: "nearest" } }]);
+
+      scrolled.length = 0;
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowUp" } })).toBe(true);
+      });
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowUp" } })).toBe(true);
+      });
+      await flushFrame();
+      expect(scrolled.at(-1)).toEqual({ value: "memo-15", options: { block: "nearest" } });
+
+      // Pointer hover updates selection without triggering scrollIntoView
+      scrolled.length = 0;
+      const item8 = container.querySelector('[cmdk-item][data-value="memo-8"]');
+      await act(async () => {
+        item8.dispatchEvent(new window.Event("pointermove", { bubbles: true }));
+      });
+      await flushFrame();
+      expect(scrolled).toEqual([]);
+
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "Enter" } })).toBe(true);
+      });
+      expect(picked).toEqual(["memo-8"]);
+    });
+
+    test("drills into target note headings via ArrowRight / # and selects a heading", async () => {
+      const { window } = parseHTML("<!DOCTYPE html><html><head></head><body><div id='root'></div></body></html>");
+      Object.defineProperty(window.document, "activeElement", { configurable: true, value: window.document.body });
+      globalThis.window = window;
+      globalThis.document = window.document;
+      globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+      globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+      globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+      window.Element.prototype.scrollIntoView = () => {};
+
+      const items = [memo({ id: "memo-guide", title: "安装手册" })];
+      const menuRef = createRef();
+      const picked = [];
+      const container = window.document.getElementById("root");
+      root = createRoot(container);
+
+      const loadHeadings = async () => ({
+        ok: true,
+        headings: [
+          { level: 1, text: "环境准备" },
+          { level: 2, text: "启动服务" },
+        ],
+      });
+
+      const flush = () => act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      await act(async () => {
+        root.render(createElement(NoteLinkSuggestion, {
+          ref: menuRef,
+          items,
+          query: "安装",
+          onLoadHeadings: loadHeadings,
+          command: (item) => picked.push({ id: item.id, heading: item.__headingAnchor ?? null }),
+          labels,
+        }));
+      });
+      await flush();
+
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowRight" } })).toBe(true);
+      });
+      await flush();
+      expect(container.textContent).toContain("环境准备");
+      expect(container.textContent).toContain("启动服务");
+
+      // Move past "Whole note (top)" and "环境准备" to "启动服务"
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowDown" } })).toBe(true);
+      });
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "ArrowDown" } })).toBe(true);
+      });
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "Enter" } })).toBe(true);
+      });
+      expect(picked).toEqual([{ id: "memo-guide", heading: "启动服务" }]);
+
+      // Escape returns to note list
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "Escape" } })).toBe(true);
+      });
+      await flush();
+
+      // Inline @note#heading query filters headings directly
+      picked.length = 0;
+      await act(async () => {
+        root.render(createElement(NoteLinkSuggestion, {
+          ref: menuRef,
+          items,
+          query: "安装#",
+          onLoadHeadings: loadHeadings,
+          command: (item) => picked.push({ id: item.id, heading: item.__headingAnchor ?? null }),
+          labels,
+        }));
+      });
+      await flush();
+      await act(async () => {
+        root.render(createElement(NoteLinkSuggestion, {
+          ref: menuRef,
+          items,
+          query: "安装#准备",
+          onLoadHeadings: loadHeadings,
+          command: (item) => picked.push({ id: item.id, heading: item.__headingAnchor ?? null }),
+          labels,
+        }));
+      });
+      await flush();
+      expect(container.textContent).toContain("环境准备");
+      expect(container.textContent).not.toContain("启动服务");
+      await act(async () => {
+        expect(menuRef.current.onKeyDown({ event: { key: "Enter" } })).toBe(true);
+      });
+      expect(picked).toEqual([{ id: "memo-guide", heading: "环境准备" }]);
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
   docToMarkdown,
   docToText,
   emptyDoc,
+  getTablePageField,
   parseTableDocument,
   type MemoDetail,
   type MemoRevision,
@@ -38,6 +39,7 @@ export type MemoRevisionRow = {
 };
 
 export type MemoRevisionSourceRow = {
+  row_table_id?: string | null;
   id: string;
   revision: number;
   title: string | null;
@@ -212,7 +214,8 @@ export const restoreMemoRevision = async (
   if (encryptedRestoreError) {
     throw new AppError(encryptedRestoreError.error, encryptedRestoreError.message, encryptedRestoreError.status);
   }
-  if (dependencies.updateMemoRecord && (current.shared_table_revision != null ||
+  if (dependencies.updateMemoRecord && (current.row_table_id || current.shared_table_revision != null ||
+    Boolean(getTablePageField(parseTableDocument(current.content_markdown))) ||
     (parseTableDocument(contentMarkdown) && await readActiveTableStorage(db, workspaceId, memoId)))) {
     const result = await dependencies.updateMemoRecord(db, workspaceId, memoId, {
       expectedRevision: current.revision,

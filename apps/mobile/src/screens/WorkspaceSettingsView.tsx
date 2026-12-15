@@ -1,12 +1,19 @@
+import { STARTUP_NOTEBOOK_MODES, type Notebook, type StartupNotebookPreference } from "@edgeever/shared/mobile-native";
+import { NotebookPickerModal } from "./WorkspacePickers";
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
-import type { InstanceHealth } from "@edgeever/client";
-import { buildGitHubFeedbackUrl, formatClientDisplaySize, isClientAheadOfInstance, toDevicePixelScreenSize, type AuthUser } from "@edgeever/shared";
+import type { InstanceHealth } from "@edgeever/client/mobile";
+import { buildGitHubFeedbackUrl, formatClientDisplaySize, isClientAheadOfInstance, toDevicePixelScreenSize, type AuthUser } from "@edgeever/shared/mobile-native";
 import { useQuery } from "@tanstack/react-query";
 import { BackHandler, Dimensions, KeyboardAvoidingView, Linking, Modal, PixelRatio, Platform, ScrollView, Switch, View } from "react-native";
-import { Activity, ActivityIndicator, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, ExternalLink, Image as ImageIcon, Info, LogOut, MessageSquare, MonitorSmartphone, Moon, RefreshCw, ShieldCheck, SlidersHorizontal, Sun, UserRound } from "../components/icons";
-import { Pressable, Text } from "../components/LocalizedText";
+import { Activity, ActivityIndicator, Check, ChevronDown, ChevronLeft, ChevronRight, Cloud, Copy, ExternalLink, HardDrive, Image as ImageIcon, Info, LogOut, MessageSquare, MonitorSmartphone, Moon, RefreshCw, ShieldCheck, SlidersHorizontal, Sun, Trash2, UserRound } from "../components/icons";
+import { Alert, Pressable, Text } from "../components/LocalizedText";
+import {
+  clearMobileAttachmentCache,
+  formatMobileAttachmentCacheSize,
+  getMobileAttachmentCacheBytes,
+} from "../lib/mobile-attachments";
 import { useMobileLocale, getMobileCatalog, type MobileLocale } from "../lib/mobile-locale";
 import { useMobileTheme } from "../lib/mobile-theme";
 import { useMobileUpdate } from "../lib/mobile-update";
@@ -101,8 +108,11 @@ export const SettingsView = ({
   onLocalePreferenceChange,
   onShowDescendantNotesChange,
   onSignOut,
+  onTapBodyToEditChange,
   showDescendantNotes,
   showDescendantNotesSaveFailed,
+  startupNotebook,
+  tapBodyToEditEnabled,
 }: {
   currentUser: AuthUser | null;
   imageCompressionEnabled: boolean;
@@ -112,11 +122,25 @@ export const SettingsView = ({
   onLocalePreferenceChange: (locale: MobileLocaleMode) => void;
   onShowDescendantNotesChange: (enabled: boolean) => void;
   onSignOut: () => void;
+  onTapBodyToEditChange: (enabled: boolean) => void;
   showDescendantNotes: boolean;
   showDescendantNotesSaveFailed: boolean;
+  startupNotebook: {
+    preference: StartupNotebookPreference | null;
+    notebooks: Notebook[] | undefined;
+    onChange: (preference: StartupNotebookPreference) => void;
+    saveFailed: boolean;
+    saving: boolean;
+  };
+  tapBodyToEditEnabled: boolean;
 }) => {
   const { resolvedTheme, toggleTheme } = useMobileTheme();
-  const { translate } = useMobileLocale();
+  const { resolvedLocale, translate } = useMobileLocale();
+  const startupCopy = getMobileCatalog(resolvedLocale).settings.startupNotebook;
+  const [startupPicker, setStartupPicker] = useState<"mode" | "notebook" | null>(null);
+  const startupPreference = startupNotebook.preference;
+  const startupNotebookOptions = startupNotebook.notebooks ?? [];
+  const fixedNotebook = startupNotebookOptions.find(({ id }) => id === startupPreference?.notebookId);
   const { hasUpdate } = useMobileUpdate();
   const { client, session } = useSession();
   const [activeTab, setActiveTab] = useState<SettingsTab | null>(null);
@@ -125,6 +149,8 @@ export const SettingsView = ({
   const localeSelectRef = useRef<ComponentRef<typeof Pressable>>(null);
   const settingsRootRef = useRef<View>(null);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [attachmentCacheBytes, setAttachmentCacheBytes] = useState<number>(0);
+  const [clearingAttachmentCache, setClearingAttachmentCache] = useState(false);
   const syncQueueScope = session?.baseUrl ?? "";
   const instanceDiagnosticsQuery = useQuery({
     queryKey: ["mobile", "system-info", "instance", session?.baseUrl],
@@ -197,6 +223,33 @@ export const SettingsView = ({
     return () => subscription.remove();
   }, [activeTab, onClose]);
 
+  useEffect(() => {
+    if (activeTab !== "general") return;
+    let active = true;
+    void getMobileAttachmentCacheBytes()
+      .then((bytes) => {
+        if (active) setAttachmentCacheBytes(bytes);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
+
+  const handleClearAttachmentCache = async () => {
+    if (clearingAttachmentCache) return;
+    setClearingAttachmentCache(true);
+    try {
+      await clearMobileAttachmentCache();
+      setAttachmentCacheBytes(await getMobileAttachmentCacheBytes().catch(() => 0));
+      Alert.alert("附件缓存已清理");
+    } catch {
+      Alert.alert("操作失败，请稍后再试");
+    } finally {
+      setClearingAttachmentCache(false);
+    }
+  };
+
   const renderContent = () => {
     if (activeTab === "system") {
       return (
@@ -217,6 +270,41 @@ export const SettingsView = ({
           <SettingsGroup title="偏好设置" icon={<ImageIcon color="#047857" size={16} />}>
             <View style={styles.settingsContentRow}>
               <View style={styles.preferenceStack}>
+                <Text style={styles.settingsRowTitle}>{startupCopy.title}</Text>
+                <Pressable
+                  accessibilityLabel={startupCopy.title}
+                  accessibilityRole="button"
+                  disabled={!startupPreference || startupNotebook.saving}
+                  onPress={() => setStartupPicker("mode")}
+                  style={styles.settingsSelect}
+                >
+                  <Text style={styles.settingsSelectText}>{startupCopy[startupPreference?.mode ?? "all"]}</Text>
+                  <ChevronDown color="#64748b" size={18} />
+                </Pressable>
+                {startupPreference?.mode === "specific" && (
+                  <>
+                    <Pressable
+                      accessibilityLabel={startupCopy.chooseNotebook}
+                      accessibilityRole="button"
+                      disabled={!startupNotebookOptions.length || startupNotebook.saving}
+                      onPress={() => setStartupPicker("notebook")}
+                      style={styles.settingsSelect}
+                    >
+                      <Text numberOfLines={1} style={[styles.settingsSelectText, { flexShrink: 1 }]}>
+                        {fixedNotebook?.name ?? startupCopy.chooseNotebook}
+                      </Text>
+                      <ChevronDown color="#64748b" size={18} />
+                    </Pressable>
+                    {startupNotebook.notebooks && startupPreference.notebookId && !fixedNotebook && (
+                      <Text style={styles.settingsRowDescription}>{startupCopy.missing}</Text>
+                    )}
+                  </>
+                )}
+                {startupNotebook.saveFailed && <Text accessibilityRole="alert" style={styles.errorText}>{startupCopy.saveFailed}</Text>}
+              </View>
+            </View>
+            <View style={styles.settingsContentRow}>
+              <View style={styles.preferenceStack}>
                 <View style={styles.preferenceText}>
                   <Text style={styles.settingsRowTitle}>界面语言</Text>
                   <Text style={styles.settingsRowDescription}>切换产品界面的显示语言。</Text>
@@ -231,7 +319,7 @@ export const SettingsView = ({
               <View style={styles.preferenceStack}>
                 <View style={styles.preferenceText}>
                   <Text style={styles.settingsRowTitle}>压缩笔记内图片</Text>
-                  <Text style={styles.settingsRowDescription}>上传大图时在本地压缩，节省资源占用。</Text>
+                  <Text style={styles.settingsRowDescription}>上传前将大图转为 WebP 以节省空间，自动保护长截图宽度并跳过小图与动图；关闭可始终保留原图。</Text>
                 </View>
                 <View style={styles.settingsSwitchStart}>
                   <Switch accessibilityLabel={translate("是否压缩笔记内图片")} onValueChange={onImageCompressionChange} value={imageCompressionEnabled} />
@@ -250,6 +338,40 @@ export const SettingsView = ({
               </View>
             </View>
             <MobileVaultAutoLockSetting />
+            <View style={styles.settingsContentRow}>
+              <View style={styles.preferenceStack}>
+                <View style={styles.preferenceText}>
+                  <Text style={styles.settingsRowTitle}>点击正文直接进入编辑</Text>
+                  <Text style={styles.settingsRowDescription}>开启后，在阅读页点击正文空白或文字位置即可直接在点击处落光标编辑；关闭时仍需双击正文或点击右下角编辑按钮。</Text>
+                </View>
+                <View style={styles.settingsSwitchStart}>
+                  <Switch accessibilityLabel={translate("是否在阅读页点击正文直接进入编辑")} onValueChange={onTapBodyToEditChange} value={tapBodyToEditEnabled} />
+                </View>
+              </View>
+            </View>
+          </SettingsGroup>
+          <SettingsGroup title="存储与缓存" icon={<HardDrive color="#047857" size={16} />}>
+            <View style={styles.settingsContentRow}>
+              <View style={styles.preferenceStack}>
+                <View style={styles.preferenceText}>
+                  <Text style={styles.settingsRowTitle}>附件缓存</Text>
+                  <Text style={styles.settingsRowDescription}>
+                    {`已缓存 ${formatMobileAttachmentCacheSize(attachmentCacheBytes)}（上限 500 MB）`}
+                  </Text>
+                </View>
+                <View style={styles.settingsSwitchStart}>
+                  <SettingsActionButton
+                    disabled={clearingAttachmentCache || attachmentCacheBytes === 0}
+                    label="清理附件缓存"
+                    onPress={() => void handleClearAttachmentCache()}
+                  >
+                    {clearingAttachmentCache
+                      ? <ActivityIndicator color="#047857" size="small" />
+                      : <Trash2 color={attachmentCacheBytes === 0 ? "#94a3b8" : "#0f172a"} size={16} />}
+                  </SettingsActionButton>
+                </View>
+              </View>
+            </View>
           </SettingsGroup>
         </View>
       );
@@ -362,6 +484,43 @@ export const SettingsView = ({
         ) : renderContent()}
       </ScrollView>
       </KeyboardAvoidingView>
+      {startupPicker === "mode" && startupPreference && (
+        <Modal animationType="fade" onRequestClose={() => setStartupPicker(null)} transparent visible>
+          <Pressable onPress={() => setStartupPicker(null)} style={styles.actionSheetBackdrop}>
+            <Pressable style={styles.actionSheet}>
+              <Text style={styles.actionSheetTitle}>{startupCopy.title}</Text>
+              {STARTUP_NOTEBOOK_MODES.map((mode) => (
+                <Pressable
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: startupPreference.mode === mode }}
+                  key={mode}
+                  onPress={() => {
+                    setStartupPicker(null);
+                    startupNotebook.onChange({ ...startupPreference, mode });
+                  }}
+                  style={[styles.localePickerOption, startupPreference.mode === mode && styles.localePickerOptionActive]}
+                >
+                  <Text style={styles.localePickerOptionText}>{startupCopy[mode]}</Text>
+                </Pressable>
+              ))}
+            </Pressable>
+          </Pressable>
+        </Modal>
+      )}
+      {startupPicker === "notebook" && startupPreference && (
+        <NotebookPickerModal
+          activeNotebookId={fixedNotebook?.id ?? ""}
+          includeAllNotes={false}
+          notebooks={startupNotebookOptions}
+          onClose={() => setStartupPicker(null)}
+          onSelect={(notebookId) => {
+            setStartupPicker(null);
+            startupNotebook.onChange({ ...startupPreference, notebookId });
+          }}
+          title={startupCopy.chooseNotebook}
+          visible
+        />
+      )}
       <Modal animationType="fade" onRequestClose={() => setLocalePickerOpen(false)} statusBarTranslucent transparent visible={localePickerOpen && Boolean(localePickerAnchor)}>
         <Pressable onPress={() => setLocalePickerOpen(false)} style={styles.localePickerBackdrop}>
           {localePickerAnchor ? (
@@ -608,7 +767,6 @@ const getMobileDeploymentPlatform = (runtime: string | null | undefined, locale:
 const getMobileContainerImageSource = (source: string | null | undefined, locale: MobileLocale) => {
   switch (source) {
     case "official-ghcr": return "GitHub Container Registry (GHCR)";
-    case "official-cn-mirror": return getMobileCatalog(locale).systemInfo.containerImageSources["official-cn-mirror"];
     case "custom": return getMobileCatalog(locale).systemInfo.containerImageSources.custom;
     default: return getMobileCatalog(locale).systemInfo.unknown;
   }

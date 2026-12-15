@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { MEMO_CONTENT_STYLE } from "@edgeever/shared";
+import { MEMO_CONTENT_STYLE, NOTE_PROSE_HEADING_SCALE } from "@edgeever/shared";
+import { readGlobalsCss } from "./read-globals-css.mjs";
 
 const PRESET_THEME_FILES = [
   "minimal-emerald.css",
@@ -9,7 +10,9 @@ const PRESET_THEME_FILES = [
   "modern-mint.css",
 ];
 
-const readStyle = (relativePath) => readFileSync(new URL(relativePath, import.meta.url), "utf8");
+const readStyle = (relativePath) => (
+  relativePath === "./globals.css" ? readGlobalsCss() : readFileSync(new URL(relativePath, import.meta.url), "utf8")
+);
 
 const declarationsForSelector = (source, selectorSuffix) =>
   [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -213,25 +216,79 @@ describe("editor typography contract", () => {
     }
   });
 
-  test("shows subtle H1-H6 level indicators only in the editable rich-text canvas and keeps numbered H2 intact", () => {
+  test("shows borderless H1-H6 level indicators in the left gutter only on the active focused heading", () => {
     const globals = readStyle("./globals.css");
+    const editorPane = readStyle("../components/EditorPane.tsx");
     const publicShare = readStyle("../components/PublicSharePage.tsx");
     const phonePreview = readStyle("../components/EditorPhonePreview.tsx");
     const printAppearance = readStyle("../lib/note-print-appearance.ts");
 
+    expect(editorPane).toContain("ActiveHeadingIndicator");
+
     for (const level of [1, 2, 3, 4, 5, 6]) {
       const selector = level === 2
-        ? '.edgeever-editor[data-editor-theme="default"]:not([data-note-heading-style="numbered"]) .ProseMirror.edgeever-note-rich-editor[contenteditable="true"] h2::before'
-        : `.edgeever-editor[data-editor-theme="default"] .ProseMirror.edgeever-note-rich-editor[contenteditable="true"] h${level}::before`;
-      expect(declarationsForSelector(globals, selector)).toContain(`content: "H${level}";`);
+        ? '.edgeever-editor[data-editor-theme="default"]:not([data-note-heading-style="numbered"]) .ProseMirror.edgeever-note-rich-editor.ProseMirror-focused[contenteditable="true"] h2[data-active-heading="true"]::before'
+        : `.edgeever-editor[data-editor-theme="default"] .ProseMirror.edgeever-note-rich-editor.ProseMirror-focused[contenteditable="true"] h${level}[data-active-heading="true"]::before`;
+      const declarations = declarationsForSelector(globals, selector);
+      expect(declarations).toContain(`content: "H${level}";`);
+      expect(declarations).toContain("position: absolute;");
+      expect(declarations).toContain("right: calc(100% + 0.5rem);");
+      expect(declarations).not.toMatch(/\bborder(?:-color)?\s*:/);
+      expect(declarations).not.toMatch(/\bbackground\s*:/);
     }
 
+    expect(globals).toContain(
+      '.edgeever-editor[data-editor-theme="default"][data-note-heading-style="numbered"] .ProseMirror.edgeever-note-rich-editor.ProseMirror-focused[contenteditable="true"] h2[data-active-heading="true"]::after',
+    );
     expect(globals).toContain('content: "H2 · SECTION " counter(note-prose-h2, decimal-leading-zero);');
     expect(globals).toContain('content: "H2 · SUMMARY";');
+    expect(globals).toContain("@media (max-width: 639px)");
     expect(globals).toContain("@media print");
     expect(publicShare).not.toContain("edgeever-note-rich-editor");
     expect(phonePreview).not.toContain("edgeever-note-rich-editor");
     expect(printAppearance).not.toContain("edgeever-note-rich-editor");
+  });
+
+  test("keeps H1-H6 heading scale >= body size and synchronized across editor, print, export, and preset themes", () => {
+    expect(NOTE_PROSE_HEADING_SCALE).toEqual({
+      h1: 1.875,
+      h2: 1.5,
+      h3: 1.25,
+      h4: 1.125,
+      h5: 1.0625,
+      h6: 1,
+    });
+
+    const globals = readStyle("./globals.css");
+    const printCss = readStyle("./note-print.css");
+    const exportCss = readStyle("./note-html-export.css");
+    const proseStyles = readStyle("./note-prose-styles.css");
+
+    for (const [tag, scale] of Object.entries(NOTE_PROSE_HEADING_SCALE)) {
+      expect(scale).toBeGreaterThanOrEqual(1);
+      expect(declarationsForSelector(globals, `.ProseMirror ${tag}`)).toContain(`font-size: ${scale}em;`);
+      expect(declarationsForSelector(printCss, `.edgeever-print-content ${tag}`)).toContain(`font-size: ${scale}em;`);
+      expect(declarationsForSelector(exportCss, `.edgeever-html-content ${tag}`)).toContain(`font-size: ${scale}rem;`);
+
+      for (const filename of PRESET_THEME_FILES) {
+        const themeCss = readStyle(`./editor-themes/${filename}`);
+        expect(declarationsForSelector(themeCss, `.ProseMirror ${tag}`)).toContain(`font-size: ${scale}em;`);
+      }
+    }
+
+    expect(proseStyles).toContain("calc(var(--editor-body-font-size, 16px) * 1.5)");
+    expect(proseStyles).toContain("calc(var(--editor-body-font-size, 16px) * 1.25)");
+    expect(proseStyles).toContain("calc(var(--editor-body-font-size, 16px) * 1.125)");
+  });
+
+  test("keeps table header font size proportional to body size across web, mobile web, and print", () => {
+    const globals = readStyle("./globals.css");
+    const mobileEditor = readStyle("./mobile-markdown-editor.css");
+    const printCss = readStyle("./note-print.css");
+
+    expect(declarationsForSelector(globals, ".ProseMirror th")).toContain("font-size: 1em;");
+    expect(declarationsForSelector(mobileEditor, ".edgeever-mobile-tiptap-content th")).toContain("font-size: 1em;");
+    expect(declarationsForSelector(printCss, ".edgeever-print-content th")).toContain("font-size: 1em;");
   });
 
 });

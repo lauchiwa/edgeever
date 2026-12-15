@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ApiRequestError } from "@edgeever/client";
+import { ApiRequestError } from "@edgeever/client/mobile";
 import { useQuery } from "@tanstack/react-query";
 import type { Notebook } from "@edgeever/shared";
 import {
@@ -92,10 +92,12 @@ export const NotebookPickerModal = ({
   onClose,
   onCreate,
   onSelect,
+  title,
   visible,
 }: {
   activeNotebookId: string;
   includeAllNotes?: boolean;
+  title?: string;
   notebooks: Notebook[];
   onClose: () => void;
   onCreate?: (name: string, parentId: string | null) => Promise<string>;
@@ -180,8 +182,8 @@ export const NotebookPickerModal = ({
           <View style={styles.actionSheetHandle} />
           <View style={styles.notebookPickerHeader}>
             <View style={styles.notebookPickerHeaderText}>
-              <Text style={styles.actionSheetTitle}>切换笔记本</Text>
-              <Text style={styles.panelLabel}>{translate(`当前：${activeNotebookName}`)}</Text>
+              <Text style={styles.actionSheetTitle}>{title ?? "切换笔记本"}</Text>
+              {(!title || activeNotebookId) && <Text style={styles.panelLabel}>{translate(`当前：${activeNotebookName}`)}</Text>}
             </View>
             <Pressable accessibilityLabel="关闭" accessibilityRole="button" onPress={onClose} style={styles.notebookPickerCloseButton}>
               <X color="#0f172a" size={20} />

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle, DrawerTrigger } from "@/components/ui/drawer";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { headingAnchorKey } from "@/lib/editor-heading-anchor";
 import { buildPublicOutlineTree, collectPublicOutlineParentIds, type PublicOutlineFlatHeading, type PublicOutlineHeading } from "@/lib/public-article-outline";
 
 const HEADING_SELECTOR = ".tiptap h1, .tiptap h2, .tiptap h3, .tiptap h4, .tiptap h5, .tiptap h6";
@@ -106,6 +107,19 @@ export const PublicArticleOutline = ({
   }, [headings.length, onAvailableChange]);
 
   useEffect(() => {
+    if (!active) return;
+    for (const nav of document.querySelectorAll<HTMLElement>("[data-public-article-outline-nav]")) {
+      const item = nav.querySelector<HTMLElement>('[aria-current="location"]');
+      if (!item || !nav.getClientRects().length || !item.getClientRects().length) continue;
+
+      const navRect = nav.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < navRect.top) nav.scrollTop -= navRect.top - itemRect.top;
+      else if (itemRect.bottom > navRect.bottom) nav.scrollTop += itemRect.bottom - navRect.bottom;
+    }
+  }, [active]);
+
+  useEffect(() => {
     if (headings.length === 0) return;
     const container = containerRef.current;
     if (!container) return;
@@ -140,7 +154,21 @@ export const PublicArticleOutline = ({
 
     let restoring = true;
     let target: HTMLElement | null = null;
-    try { target = document.getElementById(decodeURIComponent(window.location.hash.slice(1))); } catch { /* Ignore malformed fragments. */ }
+    try {
+      const rawFragment = decodeURIComponent(window.location.hash.slice(1)).trim();
+      if (rawFragment) {
+        target = document.getElementById(rawFragment);
+        if (!target) {
+          const targetKey = headingAnchorKey(rawFragment);
+          const matchedHeading = targetKey
+            ? headings.find((heading) => headingAnchorKey(heading.text) === targetKey)
+            : undefined;
+          if (matchedHeading) {
+            target = document.getElementById(matchedHeading.id);
+          }
+        }
+      }
+    } catch { /* Ignore malformed fragments. */ }
     if (target && container.contains(target)) jumpTargetRef.current = target.id;
     const stopRestoring = () => { restoring = false; };
     const resumeTracking = (event: Event) => {
@@ -288,7 +316,9 @@ export const PublicArticleOutline = ({
             </div>
           ) : null}
         </div>
-        <nav className="max-h-[70dvh] overflow-y-auto pr-2" aria-label={t("editor.outline")}>{renderItems(tree)}</nav>
+        <nav className="max-h-[70dvh] overflow-y-auto pr-2" aria-label={t("editor.outline")} data-public-article-outline-nav>
+          {renderItems(tree)}
+        </nav>
       </div>
     </TooltipProvider>
   );

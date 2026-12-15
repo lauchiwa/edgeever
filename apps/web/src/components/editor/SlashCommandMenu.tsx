@@ -1,8 +1,8 @@
-import { forwardRef, useEffect, useImperativeHandle, useState, type ComponentType } from "react";
+import { forwardRef, type ComponentType } from "react";
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
-import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
+import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
 import {
   BetweenHorizontalStart,
   Bot,
@@ -37,6 +37,7 @@ import {
   CommandShortcut,
   COMMAND_ITEM_STRONG_SELECTED_CLASS_NAME,
 } from "@/components/ui/command";
+import { useCommandSuggestionMenu, type CommandSuggestionMenuHandle } from "./command-menu-scroll";
 
 export type SlashCommandId =
   | "ai"
@@ -132,7 +133,7 @@ export const createSlashCommandItems = (labels: SlashCommandLabels, options: { s
   { id: "inline-math", command: "math", group: "insert", icon: Sigma, label: labels.items["inline-math"], keywords: ["latex", "formula", "katex", "公式", "数学", "数式"] },
   { id: "block-math", command: "equation", group: "insert", icon: Sigma, label: labels.items["block-math"], keywords: ["latex", "formula", "display", "katex", "块级公式", "独立公式", "数式"] },
   { id: "attachment", command: "upload", group: "insert", icon: FileUp, label: labels.items.attachment, keywords: ["file", "attachment", "文件", "上传", "附件"] },
-  { id: "note-link", command: "note", group: "insert", icon: Link, label: labels.items["note-link"], keywords: ["link", "memo", "笔记", "引用"] },
+  { id: "note-link", command: "note", group: "insert", icon: Link, label: labels.items["note-link"], keywords: ["link", "memo", "card", "reference", "笔记", "引用", "卡片"] },
   { id: "external-link", command: "link", group: "insert", icon: Link, label: labels.items["external-link"], keywords: ["url", "web", "链接", "网址"] },
   ...(options.secretBlock ? [{ id: "secret", command: "secret", group: "insert", icon: LockKeyhole, label: labels.items.secret ?? "", keywords: ["password", "credential", "encrypt", "密码", "密钥", "加密", "凭据"] } satisfies SlashCommandItem] : []),
 ];
@@ -148,37 +149,17 @@ type SlashCommandMenuProps = SuggestionProps<SlashCommandItem, SlashCommandItem>
   labels: SlashCommandLabels;
 };
 
-export type SlashCommandMenuHandle = {
-  onKeyDown: (props: SuggestionKeyDownProps) => boolean;
-};
+export type SlashCommandMenuHandle = CommandSuggestionMenuHandle;
 
 const GROUP_ORDER: SlashCommandGroup[] = ["suggested", "basic", "insert"];
 
 export const SlashCommandMenu = forwardRef<SlashCommandMenuHandle, SlashCommandMenuProps>(
   ({ command, items, labels }, ref) => {
-    const [selectedIndex, setSelectedIndex] = useState(0);
-    const selectedItem = items[Math.min(selectedIndex, Math.max(0, items.length - 1))];
-
-    useEffect(() => setSelectedIndex(0), [items]);
-
-    useImperativeHandle(ref, () => ({
-      onKeyDown: ({ event }) => {
-        if (!items.length) return false;
-        if (event.key === "ArrowUp") {
-          setSelectedIndex((current) => (current + items.length - 1) % items.length);
-          return true;
-        }
-        if (event.key === "ArrowDown") {
-          setSelectedIndex((current) => (current + 1) % items.length);
-          return true;
-        }
-        if (event.key === "Enter") {
-          command(items[Math.min(selectedIndex, items.length - 1)]);
-          return true;
-        }
-        return false;
-      },
-    }), [command, items, selectedIndex]);
+    const { listRef, selectedItem, handleValueChange } = useCommandSuggestionMenu({
+      items,
+      command,
+      ref,
+    });
 
     return (
       <Command
@@ -186,12 +167,9 @@ export const SlashCommandMenu = forwardRef<SlashCommandMenuHandle, SlashCommandM
         className="w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-slate-200 shadow-2xl ring-1 ring-slate-950/5"
         shouldFilter={false}
         value={selectedItem?.id}
-        onValueChange={(value) => {
-          const index = items.findIndex((item) => item.id === value);
-          if (index >= 0) setSelectedIndex(index);
-        }}
+        onValueChange={handleValueChange}
       >
-        <CommandList className="max-h-[min(24rem,60dvh)] p-1.5">
+        <CommandList ref={listRef} className="max-h-[min(24rem,60dvh)] p-1.5">
           <CommandEmpty>{labels.empty}</CommandEmpty>
           {GROUP_ORDER.map((group) => {
             const groupItems = items.filter((item) => item.group === group);

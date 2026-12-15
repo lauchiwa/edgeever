@@ -13,6 +13,8 @@ const IMPORT_FILE_ACCEPT: Record<ImportFormat, string> = {
   evernote: ".enex,.zip,.notes",
   joplin: ".zip,.jex",
   obsidian: ".zip",
+  spreadsheet: ".xlsx,.csv",
+  docx: ".docx",
   markdown: ".md,.markdown",
 };
 

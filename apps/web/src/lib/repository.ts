@@ -2,7 +2,14 @@ import type { NotebookUpdateInput } from "@edgeever/shared";
 import { assertLocalMemoSnapshot } from "./local-memo-guard";
 import { localizeDefaultMemoTemplate } from "@edgeever/shared/memo-template-seeds";
 import { getBrowserTimeZone, markdownToDoc, renderTemplateTitle, type MemoDetail, type MemoRevision, type MemoTemplate, type Notebook, type Resource, type ResourceListItem, type ResourceStorageSummary, type TagSummary, type TiptapDoc } from "@edgeever/shared";
-import { api } from "@/lib/api";
+import { api, type ResourceUploadProgressOptions } from "@/lib/api";
+import {
+  combineResourceSummaries,
+  emitResourcesRefreshed,
+  readCachedResourceSummary,
+  summarizeResources,
+  writeCachedResourceSummary,
+} from "@/lib/resource-summary-cache";
 import {
   getLocalMemo,
   hasLocalMirrorData,
@@ -30,6 +37,7 @@ import {
   listLocalMemoRevisions,
   getLocalMemoRevision,
   putLocalMemoRevisions,
+  getLocalResource,
   listLocalResources,
   replaceLocalResources,
   putLocalResource,
@@ -43,6 +51,7 @@ import {
   syncLocalMirror,
   type LocalMemoListParams,
   type LocalMemoListResponse,
+  type LocalMemoOrder,
 } from "@/lib/local-mirror";
 import { discardWebMemoConflict, getMemoUpdateQueueId, putMemoUpdateQueueItem, queueLocalAction, queueMemoCreate, queueMemoDelete, queueMemoRestore, queueMemoUpdate } from "@/lib/sync-queue";
 import { localDb, type MemoUpdateSyncPayload } from "@/lib/local-db";
@@ -53,9 +62,18 @@ import { NOTEBOOK_LIST_REFRESHED_EVENT, notifySyncQueueDeferred, type NotebookLi
 import { isActiveLocalMemoUpdateStatus, shouldAcceptRemoteMemoDetail } from "@/lib/memo-detail-freshness";
 import { cacheLocalResourceBytes, getCachedLocalResourceBytes } from "@/lib/local-resource-cache";
 import { withRepositoryMutationEvents } from "@/lib/repository-events";
+import {
+  classifyNoteLinkLookupError,
+  getCachedNoteLinkResolution,
+  mapWithConcurrency,
+  resolutionFromMemo,
+  setCachedNoteLinkResolution,
+  type NoteLinkResolution,
+  type ResolveMemoLinksOptions,
+} from "@/lib/note-link-validation";
 
 export type EdgeEverRepository = {
-  listNotebooks(): Promise<{ notebooks: Notebook[] }>;
+  listNotebooks(startupTarget?: string | null): Promise<{ notebooks: Notebook[] }>;
   createNotebook(input: { name: string; parentId?: string | null }): Promise<{ notebook: Notebook }>;
   updateNotebook(notebookId: string, input: NotebookUpdateInput): Promise<{ notebook: Notebook }>;
   deleteNotebook(notebookId: string): Promise<{ ok: true }>;
@@ -67,7 +85,7 @@ export type EdgeEverRepository = {
   deleteTemplate(templateId: string): Promise<{ ok: true }>;
   /** With `locale`, an unedited default template is used in that UI language. */
   useTemplate(templateId: string, notebookId: string, locale?: string, timeZone?: string): Promise<{ memo: MemoDetail }>;
-  uploadMemoResource(memoId: string, file: File): Promise<{ resource: Resource }>;
+  uploadMemoResource(memoId: string, file: File, options?: ResourceUploadProgressOptions): Promise<{ resource: Resource }>;
   readResource(resourceId: string): Promise<Blob>;
   updateResource(resourceId: string, file: File, expectedContentHash: string): Promise<{ resource: Resource }>;
   listResources(): Promise<{ resources: ResourceListItem[]; summary: ResourceStorageSummary }>;
@@ -87,7 +105,11 @@ export type EdgeEverRepository = {
    */
   duplicateMemo(memoId: string, input?: { notebookId?: string; title?: string }): Promise<{ memo: MemoDetail }>;
   listMemos(params: LocalMemoListParams): Promise<LocalMemoListResponse>;
+  /** Optional local-store fast path returning non-deleted memos that contain task items. */
+  listTodoMemos?(): Promise<{ memos: MemoDetail[] }>;
   getMemo(memoId: string, includeDeleted?: boolean): Promise<{ memo: MemoDetail }>;
+  /** Local-first batch metadata and validity check for referenced memo links. */
+  resolveMemoLinks?(memoIds: string[], options?: ResolveMemoLinksOptions): Promise<Record<string, NoteLinkResolution>>;
   createMemo(input: { notebookId: string; title?: string; contentJson?: TiptapDoc; contentMarkdown?: string; tags?: string[] }): Promise<{ memo: MemoDetail }>;
   updateMemo(memo: MemoDetail, input: Omit<MemoUpdateSyncPayload, "memoId">, options?: { guardLocalSnapshot?: boolean }): Promise<{ memo: MemoDetail; queued: true }>;
   /**
@@ -198,48 +220,71 @@ const beginNotebookListRefresh = (scope: string) => {
   return generation;
 };
 
-const applyRemoteNotebookList = async (scope: string, notebooks: Notebook[], generation: number) => {
-  if (notebookListGeneration.get(scope) !== generation) return false;
-  return localDb.transaction("rw", [localDb.notebooks, localDb.syncQueue], async () => {
+const applyRemoteNotebookList = async (
+  scope: string,
+  notebooks: Notebook[],
+  generation: number,
+  readStartupCatalog = false,
+) => {
+  if (notebookListGeneration.get(scope) !== generation) return;
+  const tables = readStartupCatalog
+    ? [localDb.notebooks, localDb.syncQueue, localDb.memos]
+    : [localDb.notebooks, localDb.syncQueue];
+  return localDb.transaction("rw", tables, async () => {
     const guards = await readNotebookSyncGuards(scope);
-    if (notebookListGeneration.get(scope) !== generation) return false;
-    return reconcileLocalNotebooks(scope, notebooks, guards.pendingDeleteIds, guards.pendingCreateIds, guards.pendingUpdateIds);
+    if (notebookListGeneration.get(scope) !== generation) return;
+    const changed = await reconcileLocalNotebooks(scope, notebooks, guards.pendingDeleteIds, guards.pendingCreateIds, guards.pendingUpdateIds);
+    // Keep startup validation on the reconciled snapshot even if a bootstrap
+    // sync writes a different catalog immediately after this transaction.
+    const catalog = readStartupCatalog ? await listLocalNotebooks(scope) : undefined;
+    return { changed, catalog };
   });
 };
 
 export const createWebRepository = (scope: string): EdgeEverRepository => {
   const isOffline = isBrowserOffline;
+  const allNotesOrder: LocalMemoOrder = { key: "", ids: [] };
 
   return ({
-  async listNotebooks() {
+  async listNotebooks(startupTarget) {
     const generation = beginNotebookListRefresh(scope);
     const local = await listLocalNotebooks(scope);
     if (local.notebooks.length > 0 || isOffline()) {
       if (!isOffline()) {
-        void api.listNotebooks()
+        // A saved startup target may have reached the server since the last local read.
+        const waitForRefresh = Boolean(startupTarget && !local.notebooks.some(({ id }) => id === startupTarget));
+        const refresh = api.listNotebooks()
           .then(async (remote) => {
-            if (!await applyRemoteNotebookList(scope, remote.notebooks, generation)) return;
-            const refreshed = await listLocalNotebooks(scope);
+            const result = await applyRemoteNotebookList(scope, remote.notebooks, generation, waitForRefresh);
+            if (!result?.changed) return result?.catalog;
+            const refreshed = result.catalog ?? await listLocalNotebooks(scope);
             if (notebookListGeneration.get(scope) !== generation) return;
             // The local-first query already returned, so updating IndexedDB
             // alone cannot update the notebook tree that is on screen.
             window.dispatchEvent(new CustomEvent<NotebookListRefresh>(NOTEBOOK_LIST_REFRESHED_EVENT, {
               detail: { scope, notebooks: refreshed.notebooks },
             }));
+            return refreshed;
           })
-          .catch(() => {});
+          .catch(() => undefined);
+        if (waitForRefresh) {
+          return await refresh ?? await listLocalNotebooks(scope);
+        }
       }
       return local;
     }
 
     const remote = await api.listNotebooks();
-    await applyRemoteNotebookList(scope, remote.notebooks, generation);
-    return remote;
+    const result = await applyRemoteNotebookList(scope, remote.notebooks, generation, Boolean(startupTarget));
+    return startupTarget ? result?.catalog ?? await listLocalNotebooks(scope) : remote;
   },
 
   async createNotebook(input) {
-    const notebook = await createLocalNotebook(scope, input);
-    await queueLocalAction(scope, "notebook.create", notebook.id, { ...input, temporaryId: notebook.id });
+    const notebook = await localDb.transaction("rw", [localDb.notebooks, localDb.syncQueue], async () => {
+      const local = await createLocalNotebook(scope, input);
+      await queueLocalAction(scope, "notebook.create", local.id, { ...input, temporaryId: local.id });
+      return local;
+    });
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return { notebook };
   },
@@ -353,7 +398,7 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
     return { memo };
   },
-  uploadMemoResource: async (memoId, file) => {
+  uploadMemoResource: async (memoId, file, options) => {
     if (isOffline()) {
       const resource = await createLocalResource(scope, memoId, file);
       await queueLocalAction(scope, "resource.create", resource.id, {
@@ -366,12 +411,12 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
       window.dispatchEvent(new CustomEvent("edgeever:sync-queue-changed"));
       return { resource };
     }
-    const result = await api.uploadMemoResource(memoId, file);
+    const result = await api.uploadMemoResource(memoId, file, options);
     await putLocalResource(scope, { ...result.resource, memoTitle: null, memoExcerpt: null, memoDeleted: false });
     return result;
   },
   async readResource(resourceId) {
-    const local = (await listLocalResources(scope)).resources.find((resource) => resource.id === resourceId);
+    const local = await getLocalResource(scope, resourceId);
     if (isOffline()) {
       if (!local?.url) throw new Error("The resource is not available offline.");
       const cached = await getCachedLocalResourceBytes(local.url);
@@ -387,7 +432,7 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     if (isOffline() || resourceId.startsWith("local_resource_")) {
       throw new Error("Attachments can only be updated after they are synced.");
     }
-    const existing = (await listLocalResources(scope)).resources.find((resource) => resource.id === resourceId);
+    const existing = await getLocalResource(scope, resourceId);
     const result = await api.updateResourceContent(resourceId, file, expectedContentHash);
     await putLocalResource(scope, {
       ...result.resource,
@@ -400,11 +445,31 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
   },
   async listResources() {
     const local = await listLocalResources(scope);
+    const cachedRemoteSummary = readCachedResourceSummary(scope);
+    const pendingLocal = local.resources.filter((resource) => resource.id.startsWith("local_resource_"));
+    const localWithSummary = cachedRemoteSummary
+      ? {
+        ...local,
+        summary: combineResourceSummaries(cachedRemoteSummary, summarizeResources(pendingLocal)),
+      }
+      : local;
     if (local.resources.length > 0 || isOffline()) {
-      if (!isOffline()) void api.listResources().then((remote) => replaceLocalResources(scope, remote.resources)).catch(() => {});
-      return local;
+      if (!isOffline()) {
+        void api.listResources().then(async (remote) => {
+          writeCachedResourceSummary(scope, remote.summary);
+          await replaceLocalResources(scope, remote.resources);
+          const refreshedLocal = await listLocalResources(scope);
+          const refreshedPending = refreshedLocal.resources.filter((resource) => resource.id.startsWith("local_resource_"));
+          emitResourcesRefreshed({
+            resources: [...refreshedPending, ...remote.resources],
+            summary: combineResourceSummaries(remote.summary, summarizeResources(refreshedPending)),
+          });
+        }).catch(() => {});
+      }
+      return localWithSummary;
     }
     const remote = await api.listResources();
+    writeCachedResourceSummary(scope, remote.summary);
     await replaceLocalResources(scope, remote.resources);
     return remote;
   },
@@ -497,10 +562,11 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
 
   async listMemos(params) {
     if (await isLocalMirrorInitialized(scope) || await hasLocalMirrorData(scope)) {
-      return listLocalMemos(scope, params);
+      return listLocalMemos(scope, params, allNotesOrder);
     }
 
     const remote = await api.listMemos({
+      scope: params.scope,
       notebookId: params.notebookId,
       includeTotal: params.includeTotal,
       // The scope reaches sub-notebooks only when it lists more than the notebook itself.
@@ -570,6 +636,93 @@ export const createWebRepository = (scope: string): EdgeEverRepository => {
     const remote = await remotePromise;
     cacheMemoWithoutBlocking(scope, remote.memo);
     return remote;
+  },
+
+  async resolveMemoLinks(memoIds, options) {
+    const uniqueIds = [...new Set(memoIds.filter((id) => typeof id === "string" && id.length > 0))];
+    if (uniqueIds.length === 0) return {};
+
+    const resolvedIds = await Promise.all(uniqueIds.map(async (memoId) => {
+      if (!memoId.startsWith("local_")) return memoId;
+      try {
+        const mapping = await localDb.idMappings.get([scope, memoId]);
+        return mapping?.remoteId ?? memoId;
+      } catch {
+        return memoId;
+      }
+    }));
+
+    let localMemos: Array<MemoDetail | undefined> = [];
+    try {
+      const bulkRead = localDb.memos.bulkGet(resolvedIds.map((id) => [scope, id] as [string, string]));
+      const timed = await Promise.race([
+        bulkRead,
+        new Promise<null>((resolve) => {
+          globalThis.setTimeout(() => resolve(null), LOCAL_MEMO_READ_TIMEOUT_MS);
+        }),
+      ]);
+      if (timed) {
+        localMemos = timed.map((entry) => {
+          if (!entry) return undefined;
+          const { scope: _scope, ...detail } = entry;
+          return detail;
+        });
+      }
+    } catch {
+      localMemos = [];
+    }
+
+    const results: Record<string, NoteLinkResolution> = {};
+    const remoteQueue: Array<{ originalId: string; resolvedId: string; localMemo: MemoDetail | undefined }> = [];
+    const offline = isOffline();
+
+    for (let index = 0; index < uniqueIds.length; index += 1) {
+      const originalId = uniqueIds[index]!;
+      const resolvedId = resolvedIds[index]!;
+      const localMemo = localMemos[index];
+
+      if (!options?.fresh && localMemo) {
+        results[originalId] = resolutionFromMemo(localMemo);
+        continue;
+      }
+
+      if (offline) {
+        results[originalId] = localMemo ? resolutionFromMemo(localMemo) : { status: "offline" };
+        continue;
+      }
+
+      if (!options?.fresh) {
+        const cached = getCachedNoteLinkResolution(scope, resolvedId);
+        if (cached) {
+          results[originalId] = cached;
+          continue;
+        }
+      }
+
+      remoteQueue.push({ originalId, resolvedId, localMemo });
+    }
+
+    if (remoteQueue.length > 0) {
+      await mapWithConcurrency(remoteQueue, 3, async ({ originalId, resolvedId, localMemo }) => {
+        try {
+          const remote = await api.getMemo(resolvedId, { includeDeleted: true });
+          cacheMemoWithoutBlocking(scope, remote.memo);
+          const resolution = resolutionFromMemo(remote.memo);
+          setCachedNoteLinkResolution(scope, resolvedId, resolution);
+          results[originalId] = resolution;
+        } catch (error) {
+          const classified = classifyNoteLinkLookupError(error);
+          if (classified.status === "invalid") {
+            setCachedNoteLinkResolution(scope, resolvedId, classified);
+            results[originalId] = classified;
+          } else {
+            results[originalId] = localMemo ? resolutionFromMemo(localMemo) : { status: "offline" };
+          }
+        }
+      });
+    }
+
+    return results;
   },
 
   async createMemo(input) {

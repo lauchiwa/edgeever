@@ -1,4 +1,4 @@
-import { createCodeBlockLowlight } from "./code-block-highlighting";
+import { CODE_BLOCK_LANGUAGE_ALIASES, createCodeBlockLowlight } from "./code-block-highlighting";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import type { Editor } from "@tiptap/core";
 import type { ResolvedPos } from "@tiptap/pm/model";
@@ -48,10 +48,51 @@ export const selectCurrentCodeBlockContent = (editor: Editor) => {
   return editor.commands.setTextSelection({ from: blockFrom, to: blockTo });
 };
 
+/**
+ * Preserves the current line's leading spaces/tabs up to the cursor when
+ * pressing Enter inside a non-frontmatter code block.
+ */
+export const insertCodeBlockIndentedNewline = (editor: Editor): boolean => {
+  if (!editor.isEditable) {
+    return false;
+  }
+
+  const { state } = editor;
+  const { $from, $to, from, to } = state.selection;
+  if (
+    $from.parent !== $to.parent
+    || $from.parent.type.name !== "codeBlock"
+    || $from.parent.attrs.language === FRONT_MATTER_LANGUAGE
+  ) {
+    return false;
+  }
+
+  const beforeCursor = $from.parent.textContent.slice(0, $from.parentOffset);
+  const lineStart = Math.max(beforeCursor.lastIndexOf("\n"), beforeCursor.lastIndexOf("\r")) + 1;
+  const indent = /^[ \t]*/.exec(beforeCursor.slice(lineStart))?.[0] ?? "";
+  if (!indent) {
+    return false;
+  }
+
+  return editor.commands.command(({ tr, dispatch }) => {
+    if (dispatch) {
+      tr.insertText(`\n${indent}`, from, to).scrollIntoView();
+    }
+    return true;
+  });
+};
+
 export const EdgeEverCodeBlock = CodeBlockLowlight.extend({
   addKeyboardShortcuts() {
+    const parentShortcuts = this.parent?.() ?? {};
     return {
-      ...this.parent?.(),
+      ...parentShortcuts,
+      Enter: (props) => {
+        if (parentShortcuts.Enter?.(props)) {
+          return true;
+        }
+        return insertCodeBlockIndentedNewline(props.editor);
+      },
       "Mod-a": () => selectCurrentCodeBlockContent(this.editor),
     };
   },
@@ -114,10 +155,59 @@ export const CODE_BLOCK_LANGUAGES = [
   { value: "yaml", label: "YAML" },
 ] as const;
 
-export const getCodeBlockLanguageValue = (language: unknown) => {
-  if (typeof language !== "string" || !language) {
+export { CODE_BLOCK_LANGUAGE_ALIASES };
+
+const CODE_BLOCK_LANGUAGE_VALUES = new Set<string>(
+  CODE_BLOCK_LANGUAGES.map((option) => option.value),
+);
+
+export const getCodeBlockLanguageValue = (language: unknown): string => {
+  if (typeof language !== "string") {
     return "plaintext";
   }
 
-  return CODE_BLOCK_LANGUAGES.some((option) => option.value === language) ? language : "plaintext";
+  const normalized = language.trim().toLowerCase();
+  if (!normalized) {
+    return "plaintext";
+  }
+
+  const resolved = Object.hasOwn(CODE_BLOCK_LANGUAGE_ALIASES, normalized)
+    ? CODE_BLOCK_LANGUAGE_ALIASES[normalized]
+    : normalized;
+  return CODE_BLOCK_LANGUAGE_VALUES.has(resolved) ? resolved : "plaintext";
 };
+
+export type SyncCodeBlockLanguageScope = "all" | "plaintext";
+
+export function syncNoteCodeBlockLanguages(
+  editor: Editor,
+  targetLanguage: unknown,
+  scope: SyncCodeBlockLanguageScope = "all",
+): number {
+  const normalizedTarget = getCodeBlockLanguageValue(targetLanguage);
+  const { tr } = editor.state;
+  let updatedCount = 0;
+
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== "codeBlock") return;
+
+    const currentLanguage = node.attrs.language;
+    if (currentLanguage === FRONT_MATTER_LANGUAGE) return;
+    if (scope === "plaintext" && getCodeBlockLanguageValue(currentLanguage) !== "plaintext") {
+      return;
+    }
+    if (currentLanguage === normalizedTarget) return;
+
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      language: normalizedTarget,
+    });
+    updatedCount += 1;
+  });
+
+  if (updatedCount > 0) {
+    editor.view.dispatch(tr);
+  }
+
+  return updatedCount;
+}

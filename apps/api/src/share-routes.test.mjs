@@ -2,8 +2,12 @@ import { FONT_IDS } from "@edgeever/shared/font-catalog";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { globSync, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { hashPassword } from "./auth-crypto.ts";
+import { createSelfHostedStorageAdapter } from "./self-hosted-storage-adapter.ts";
 import { registerMemoShareRoutes, registerPublicShareRoutes } from "./share-routes.ts";
 
 class SqliteD1PreparedStatement {
@@ -225,6 +229,8 @@ describe("public memo shares", () => {
       palette: "native",
       customCss: "",
       customColors: null,
+      codeCollapseStyle: "peek",
+      codeCollapseMinLines: 4,
     });
 
     const saved = await app.request("/api/v1/me/note-prose", {
@@ -235,6 +241,8 @@ describe("public memo shares", () => {
         lineHeight: 2,
         palette: "clay",
         customCss: "p { color: red; font-size: 40px; line-height: 3; background: url(https://evil.test/a.png); }",
+        codeCollapseStyle: "hidden",
+        codeCollapseMinLines: 8,
       }),
     }, environment);
     expect(saved.status).toBe(200);
@@ -242,6 +250,8 @@ describe("public memo shares", () => {
     expect(body.fontSize).toBe(18);
     expect(body.lineHeight).toBe(2);
     expect(body.palette).toBe("clay");
+    expect(body.codeCollapseStyle).toBe("hidden");
+    expect(body.codeCollapseMinLines).toBe(8);
     expect(body.customCss).toContain("color: red");
     expect(body.customCss).not.toContain("font-size");
     expect(body.customCss).not.toContain("line-height");
@@ -252,6 +262,8 @@ describe("public memo shares", () => {
       fontSize: 18,
       lineHeight: 2,
       palette: "clay",
+      codeCollapseStyle: "hidden",
+      codeCollapseMinLines: 8,
     });
     expect(published.share.prose.customCss).not.toContain("font-size");
     sqlite.close();
@@ -329,6 +341,33 @@ describe("public memo shares", () => {
       note_prose_font_size: null,
       note_prose_palette: null,
     });
+    sqlite.close();
+  });
+
+  test("blocks creating, updating, and serving public memo shares in demo mode", async () => {
+    const { sqlite, environment } = createDatabaseEnvironment();
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("auth", { kind: "user", actorType: "user", actorId: "usr_demo", username: "admin", displayName: null, scopes: [], workspaceId: "ws_member", role: "owner" });
+      await next();
+    });
+    registerPublicShareRoutes(app, { isDemoMode: () => true });
+    registerMemoShareRoutes(app, { isDemoMode: () => true });
+
+    const createResponse = await app.request("/api/v1/memos/memo_source/share", { method: "POST" }, environment);
+    expect(createResponse.status).toBe(403);
+    expect((await createResponse.json()).error.code).toBe("demo_mode_restricted");
+
+    const patchResponse = await app.request("/api/v1/memos/memo_source/share", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ showBranding: false }),
+    }, environment);
+    expect(patchResponse.status).toBe(403);
+    expect((await patchResponse.json()).error.code).toBe("demo_mode_restricted");
+
+    const publicResponse = await app.request(`/api/public/shares/${sourceToken}`, {}, environment);
+    expect(publicResponse.status).toBe(404);
     sqlite.close();
   });
 
@@ -1118,6 +1157,43 @@ describe("memo share expiry and views", () => {
       expect(read.share).toMatchObject({ viewCount: 2, lastViewedAt: row.last_viewed_at });
     } finally {
       sqlite.close();
+    }
+  });
+
+  test("serves shared 206 byte ranges over Bun.serve with Content-Length and validators", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "edgeever-share-948-"));
+    const { sqlite, environment } = createDatabaseEnvironment();
+    let server;
+    try {
+      const storage = createSelfHostedStorageAdapter(sqlite, directory);
+      environment.storage = storage;
+      const payload = new Uint8Array(8192);
+      for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 3) & 0xff;
+      await storage.resources.put("shared/clip.mp4", payload);
+      sqlite.query(`INSERT INTO resources (id, memo_id, object_key, kind, mime_type, filename, byte_size)
+        VALUES ('res_shared_video', 'memo_source', 'shared/clip.mp4', 'attachment', 'video/mp4', 'clip.mp4', 8192)`).run();
+
+      const app = createShareApp(environment);
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => app.fetch(request, environment),
+      });
+      const response = await fetch(`${server.url}api/public/shares/${sourceToken}/resources/res_shared_video/blob`, {
+        headers: { Range: "bytes=4096-5119" },
+      });
+
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-length")).toBe("1024");
+      expect(response.headers.get("content-range")).toBe("bytes 4096-5119/8192");
+      expect(response.headers.get("transfer-encoding")).toBeNull();
+      expect(response.headers.get("etag")).toMatch(/^"8192-\d+"$/);
+      expect(response.headers.get("last-modified")).toBeTruthy();
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload.subarray(4096, 5120));
+    } finally {
+      server?.stop(true);
+      sqlite.close();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });

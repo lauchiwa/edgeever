@@ -1,7 +1,8 @@
 import { autoUpdate } from "@floating-ui/react-dom";
 import { AI_ASSISTANT_LAUNCHER_POSITION } from "@/lib/ai-assistant-launcher";
 import { editorClipboardTextSerializer } from "@/lib/editor-clipboard";
-import { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo, lazy, Suspense, type CSSProperties, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { normalizeWheelDelta } from "@/lib/editor-outline";
+import { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo, useSyncExternalStore, lazy, Suspense, type CSSProperties, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -34,14 +35,16 @@ import {
   ClipboardType,
   Lock,
   LockOpen,
+  Plug,
+  Table2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EditorTableContextMenu } from "@/components/EditorTableContextMenu";
 import { ClipboardCopyNotice } from "@/components/ClipboardCopyNotice";
-import { WeChatCopyProgress } from "@/components/WeChatCopyProgress";
 import { MemoEditorHeaderActions } from "@/components/MemoEditorHeaderActions";
 import { MemoEditorMetadataRow } from "@/components/MemoEditorMetadataRow";
-import { MemoEditorFocusModeButton, MemoEditorTopRowLeading } from "@/components/MemoEditorTopRowLeading";
+import { MemoEditorFocusModeButton, MemoEditorFocusWidthMenu, MemoEditorTopRowLeading } from "@/components/MemoEditorTopRowLeading";
 import { MemoEditorToolbarDivider } from "@/components/MemoEditorToolbarChrome";
 import {
   MEMO_EDITOR_METADATA_ROW_CLASS_NAME,
@@ -60,7 +63,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EditorToolbar } from "./EditorToolbar";
-import { EditorOutline } from "./EditorOutline";
+import { EditorOutline, EditorOutlineDrawer } from "./EditorOutline";
+import { createInlineFieldExtension } from "./editor/InlineField";
 import { SelectionAiActions } from "./editor/SelectionAiActions";
 import { EditorMagazineHeader } from "./editor/EditorMagazineHeader";
 import { useAiBubbleMenu } from "./editor/useAiBubbleMenu";
@@ -69,35 +73,24 @@ import {
   isEditorInstanceHydratedForMemo,
   reconcileEditorInstanceMemoIdentity,
   remapEditorInstanceMemoIdentity,
-  resolveEditorInsertionMemoId,
 } from "./editor/editor-instance-identity";
 import {
   analyzeMarkdownModeContent,
   resolveMarkdownModeContent,
 } from "./editor/editor-mode-content";
 import { useEditorMarkdownMode } from "./editor/useEditorMarkdownMode";
-import {
-  ImageUploadPlaceholderExtension,
-  addImageUploadPlaceholder,
-  createResourceUploadPlaceholder,
-  getImageUploadPlaceholderPosition,
-  removeImageUploadPlaceholder,
-  updateImageUploadPlaceholder,
-} from "./editor/image-upload-placeholder";
-import { registerImageUploadPreview, pruneImageUploadPreviews } from "./editor/image-upload-preview";
-import {
-  clampResourceInsertionTarget,
-  clearNodeSelectionAtDocumentEnd,
-  getResourceInsertionTarget,
-  mapResourceInsertionTarget,
-  shouldSelectInsertedResources,
-} from "@/lib/resource-insertion-target";
-import { insertUploadedResources } from "@/lib/resource-insertion";
+import { ActiveHeadingIndicator } from "./editor/active-heading-indicator";
+import { ImageUploadPlaceholderExtension } from "./editor/image-upload-placeholder";
+import { clearNodeSelectionAtDocumentEnd } from "@/lib/resource-insertion-target";
 import {
   createSlashCommandExtension,
   type SlashCommandActions,
   type SlashCommandLabels,
 } from "./editor/SlashCommandMenu";
+import {
+  formatNoteHeadingLinkText,
+  type LoadTargetMemoHeadings,
+} from "./editor/note-link-headings";
 import {
   createNoteLinkSuggestionExtension,
   type NoteLinkSuggestionLabels,
@@ -106,6 +99,19 @@ import { SecretBlock } from "./editor/SecretBlock";
 import { SecretBlockInsertDialog } from "./editor/SecretBlockInsertDialog";
 import { markdownHasSecretBlocks, redactSecretBlocksInMarkdown } from "@edgeever/shared";
 import { secretBlocksSupported } from "@/lib/secret-blocks";
+import {
+  resolveInvalidReasonLabel,
+  type NoteReferenceCardLabels,
+} from "./editor/NoteReferenceCardExtension";
+import {
+  useNoteReferenceCardExtension,
+  useNoteReferenceCardSync,
+} from "./editor/useNoteReferenceCards";
+import {
+  classifyNoteLinkLookupError,
+  type NoteLinkInvalidReason,
+  type NoteLinkResolution,
+} from "@/lib/note-link-validation";
 import { useMarkdownTheme } from "./ThemeProvider";
 const EditorPhonePreview = lazy(() => import("./EditorPhonePreview").then((module) => ({ default: module.EditorPhonePreview })));
 
@@ -114,6 +120,8 @@ const ShareNoteImageDialog = lazy(() => import("./dialogs/ShareNoteImageDialog")
 const RevisionHistoryDialog = lazy(() => import("./dialogs/RevisionHistoryDialog").then((module) => ({ default: module.RevisionHistoryDialog })));
 
 const ShareMemoDialog = lazy(() => import("./dialogs/ShareMemoDialog").then((module) => ({ default: module.ShareMemoDialog })));
+const ConnectorPushDialog = lazy(() => import("./ConnectorPushDialog").then((module) => ({ default: module.ConnectorPushDialog })));
+import { ConnectorProviderIcon, formatConnectorProviderShortName } from "./settings/ConnectorProviderIcon";
 
 const MarkdownSourceEditor = lazy(() =>
   import("./editor/MarkdownSourceEditor").then((module) => ({
@@ -121,33 +129,25 @@ const MarkdownSourceEditor = lazy(() =>
   })),
 );
 import { sanitizeAndScopeCss } from "@/lib/css-sandbox";
-import { ExternalLinkDialog } from "./dialogs/ExternalLinkDialog";
-import { MathFormulaDialog } from "./dialogs/MathFormulaDialog";
-import { SpeechProviderReachabilityError } from "@/lib/speech-transcription-error";
-import {
-  applyMathFormula,
-  deleteMathFormula,
-  resolveMathFormulaTarget,
-  selectedTextAsLatex,
-  type MathFormulaDraft,
-} from "./editor/math-formula";
+const ExternalLinkDialog = lazy(() => import("./dialogs/ExternalLinkDialog").then((module) => ({ default: module.ExternalLinkDialog })));
+const MathFormulaDialog = lazy(() => import("./dialogs/MathFormulaDialog").then((module) => ({ default: module.MathFormulaDialog })));
 import { memoShareQueryKey } from "@/lib/memo-share-query";
 import { AiSidebar, readAiSidebarOpen, readAiSidebarWidth, writeAiSidebarOpen } from "./ai-sidebar/AiSidebar";
 import { AiSidebarErrorBoundary } from "./ai-sidebar/AiSidebarErrorBoundary";
 import { api } from "@/lib/api";
-import { isDesktopResourceRuntime, stageDesktopResource, toDesktopResourceDownloadUrl, toDesktopResourceUrl } from "@/lib/desktop-resources";
-import { contentReferencesStagedResourceUrl, findMatchingMemoResource, repairMemoStagedResourceUrls, repairTiptapStagedResourceUrls } from "@/lib/staged-resource-repair";
+import { isDesktopResourceRuntime, toDesktopResourceDownloadUrl } from "@/lib/desktop-resources";
+import { contentReferencesStagedResourceUrl, repairMemoStagedResourceUrls, repairTiptapStagedResourceUrls } from "@/lib/staged-resource-repair";
 import { noteCoverTagCssVariables } from "@/lib/note-cover-tags";
 import { cn, parseTagsText } from "@/lib/utils";
 import {
   EDITOR_ARTICLE_ROW_GAP_PX,
   EDITOR_COMPACT_READING_GUTTER,
   EDITOR_PANE_TIGHT_PX,
+  resolveDesktopFocusWidthLayout,
   shouldCompactEditorReadingGutter,
 } from "@/lib/editor-reading-gutter";
 import { EDITOR_CONTENT_MAX_WIDTH, EDITOR_OUTLINE_WIDTH } from "@/lib/workspace-ui";
 import {
-  resolveResourceUploadMimeType,
   countMemoCharacters,
   createEdgeEverDocumentExtensions,
   getFrontMatterSource,
@@ -164,7 +164,6 @@ import {
   PLUGIN_EMBED_NODE_TYPE,
   pluginEmbedToMarkdown,
   wrapDetailsContentHtml,
-  isPdfAttachment,
   resolveMemoContentDoc,
   type Notebook,
   type ResolvedNoteProse,
@@ -173,17 +172,16 @@ import {
   type MemoEditSession,
   type TiptapDoc,
   createMemoLinkHref,
+  extractDocHeadingAnchors,
   getAiDocumentFingerprint,
   isAiSelectionSnapshotCurrent,
   parseMemoLinkHref,
+  parseMemoLinkTarget,
   getMemoDisplayTitle,
 } from "@edgeever/shared";
-import { NEW_IMAGE_WIDTH_PERCENT } from "@edgeever/shared/image-display";
 import { EdgeEverLink } from "@edgeever/shared/editor-link";
 import { createEdgeEverMathematics } from "@edgeever/shared/mathematics";
 import { codeBlockLowlight, EdgeEverCodeBlock } from "@/lib/code-block";
-import { activeExternalImageHost, uploadImageWithPicGo } from "@/lib/picgo";
-import { compressImageForUpload } from "@/lib/image-compression";
 import { LOCAL_DATABASE_INTERRUPTED_EVENT, localDb, selectNewestLocalDraft, type MemoUpdateSyncPayload } from "@/lib/local-db";
 import { persistEmergencyDraft, readEmergencyDraft, removeEmergencyDraft } from "@/lib/emergency-draft";
 import { getMemoUpdateQueueId, isMemoUpdateAlreadyApplied, queueMemoUpdate } from "@/lib/sync-queue";
@@ -209,6 +207,7 @@ import {
   writeDesktopReadingProtectionPreference,
   writeEditorOutlineCollapsedPreference,
   writeEditorPhonePreviewPreference,
+  type DesktopFocusWidth,
   type MemoDocumentActionRequest,
   type ShortcutSettings,
 } from "@/lib/app-helpers";
@@ -237,14 +236,11 @@ import {
   shouldShowEditorLinkOpenHint,
   type EditorLinkOpenMode,
 } from "@/lib/editor-link-click";
-import { activateHeadingAnchorClick, parseHeadingAnchorHref } from "@/lib/editor-heading-anchor";
 import {
-  formatMarkdownLink,
-  insertMarkdownSnippet,
-  isAttachmentLinkHref,
-} from "@/lib/editor-external-link";
-import { createFileBatchQueue, processFileUploadBatch } from "@/lib/file-batch";
-import { resourceToMarkdown } from "@/lib/markdown-resource-paste";
+  activateHeadingAnchorClick,
+  parseHeadingAnchorHref,
+  scrollEditorToHeadingAnchor,
+} from "@/lib/editor-heading-anchor";
 import { pasteBlockMarkdown } from "@/lib/markdown-text-paste";
 import { MEMO_ID_REMAPPED_EVENT, MEMO_SYNC_ACKNOWLEDGED_EVENT } from "@/lib/sync-events";
 import { useStandaloneMobileEditor } from "@/hooks/useStandaloneMobileEditor";
@@ -282,10 +278,8 @@ import {
 } from "./editor/ResizableImage";
 import { EditableImageGallery } from "./editor/ImageGallery";
 import { imageSelectionKey } from "./editor/image-selection";
-import { ImageViewer } from "./editor/ImageViewer";
 import { PdfAttachment } from "./editor/PdfAttachment";
 import { FileAttachment } from "./editor/FileAttachment";
-import { createInlineFieldExtension } from "./editor/InlineField";
 import { createPluginEmbedExtension } from "./editor/PluginEmbed";
 import { useEditorDocumentActions } from "./editor/useEditorDocumentActions";
 import { useEditorSaveStatus } from "./editor/useEditorSaveStatus";
@@ -293,11 +287,23 @@ import { getEditorSaveChrome } from "./editor/editor-save-chrome";
 import { classifyEditorSaveFailure, shouldLeaveEditorAfterSaveError } from "./editor/editor-save-failure";
 import { useEditorSaveConflictActions } from "./editor/useEditorSaveConflictActions";
 import { useEditorNoteSearchController } from "./editor/useEditorNoteSearchController";
-import { EditorNoteLinkPicker } from "./editor/EditorNoteLinkPicker";
 import { useBrowserImgBedFailure } from "./editor/useBrowserImgBedFailure";
-import { EditorResourceDialogs } from "./editor/EditorResourceDialogs";
-import { EditorNoteSearchBar } from "./editor/EditorNoteSearchBar";
 import { EditorSaveRecoveryBanner } from "./editor/EditorSaveRecoveryBanner";
+const EditorResourceDialogs = lazy(() =>
+  import("./editor/EditorResourceDialogs").then((module) => ({ default: module.EditorResourceDialogs })),
+);
+const EditorNoteLinkPicker = lazy(() =>
+  import("./editor/EditorNoteLinkPicker").then((module) => ({ default: module.EditorNoteLinkPicker })),
+);
+const EditorNoteSearchBar = lazy(() =>
+  import("./editor/EditorNoteSearchBar").then((module) => ({ default: module.EditorNoteSearchBar })),
+);
+const WeChatCopyProgress = lazy(() =>
+  import("@/components/WeChatCopyProgress").then((module) => ({ default: module.WeChatCopyProgress })),
+);
+const ImageViewer = lazy(() =>
+  import("./editor/ImageViewer").then((module) => ({ default: module.ImageViewer })),
+);
 import {
   EmptyEditorHeader,
   IconTooltip,
@@ -323,8 +329,12 @@ import {
   type ResourceDialogState,
   type ResourceMenuTarget,
 } from "./editor/useEditorResourceActions";
-import { insertTranscriptAfterAttachment, removeAttachmentAt, renameAttachmentAt } from "./editor/attachment-editor-range";
-import { AttachmentTranscriptContext, type AttachmentTranscript, type AttachmentTranscriptContextValue } from "./editor/AttachmentTranscriptContext";
+import { useEditorResourceUpload } from "./editor/useEditorResourceUpload";
+import { useEditorLinkAndMathDialogs } from "./editor/useEditorLinkAndMathDialogs";
+import { useEditorAttachmentTranscript } from "./editor/useEditorAttachmentTranscript";
+import { removeAttachmentAt, renameAttachmentAt } from "./editor/attachment-editor-range";
+import { AttachmentTranscriptContext } from "./editor/AttachmentTranscriptContext";
+import { CodeCollapseMinLinesContext } from "@/lib/code-collapse-min-lines";
 import {
   createLocalEditSession,
   focusMobilePlainTextElement,
@@ -332,6 +342,8 @@ import {
   getMobilePlainTextElementValue,
   getNoteLinkFromEventTarget,
   getNoteLinkHintPosition,
+  getNoteReferenceCardActionFromEventTarget,
+  getNoteReferenceCardFromEventTarget,
   getResourceFilesFromDataTransfer,
   handleResourceFileDrop,
   isCreatedMemoEditorFocused,
@@ -343,7 +355,6 @@ import {
   MOBILE_EDITOR_QUERY,
   requiresLocalEditSession,
   setMobilePlainTextElementValue,
-  SUPPORTED_PASTE_IMAGE_TYPES,
   syncStatusToSaveState,
   type MobilePlainTextElement,
 } from "./editor/editor-pane-helpers";
@@ -356,6 +367,8 @@ type EditorPaneProps = {
   localDataScope: string;
   desktopFocusMode: boolean;
   onToggleDesktopFocusMode: () => void;
+  desktopFocusWidth?: DesktopFocusWidth;
+  onChangeDesktopFocusWidth?: (width: DesktopFocusWidth) => void;
   noteProse: ResolvedNoteProse;
   mobileDefaultEditMemoId: string | null;
   pendingInsertFiles?: { memoId: string; files: File[] } | null;
@@ -393,16 +406,20 @@ type EditorPaneProps = {
   documentActionRequest?: MemoDocumentActionRequest | null;
   onDocumentActionConsumed?: (requestId: number) => void;
   selectionActionBar?: ReactNode;
-  onOpenMemo?: (memoId: string) => void;
+  rowTableLink?: { title: string; onOpen: () => void } | null;
+  onOpenMemo?: (memoId: string, options?: { heading?: string | null }) => void;
   onOpenAiPrompts?: () => void;
   companionAvailable?: boolean;
   beforeCompanionApply?: () => Promise<void>;
   onCompanionNotesChanged?: () => Promise<void>;
-  onOpenCompanionNote?: (id: string, notebookId: string) => void;
+  onOpenCompanionNote?: (id: string, notebookId: string, options?: { search?: string; heading?: string | null }) => void;
   pluginHost: EdgeEverPluginHost;
-  pluginNavigationRequest?: { id: number; noteId: string; search: string } | null;
+  pluginNavigationRequest?: { id: number; noteId: string; search?: string; heading?: string | null } | null;
   onOpenExecutionCenter: () => void;
   demoMode?: boolean;
+  readOnly?: boolean;
+  sharedOwnerLabel?: string | null;
+  sharedNotebookName?: string | null;
 };
 
 type RichEditorPaneProps = EditorPaneProps & {
@@ -411,7 +428,7 @@ type RichEditorPaneProps = EditorPaneProps & {
 
 export const EditorPane = (props: EditorPaneProps) => {
   const { t } = useTranslation();
-  const readOnly = props.isTrashView || Boolean(props.memo?.isDeleted);
+  const readOnly = Boolean(props.readOnly) || props.isTrashView || Boolean(props.memo?.isDeleted);
   const { editingActive, requestEdit } = useStandaloneMobileEditor({
     memoId: props.memo?.id ?? null,
     mobileDefaultEditMemoId: props.mobileDefaultEditMemoId,
@@ -442,6 +459,8 @@ const RichEditorPane = ({
   localDataScope,
   desktopFocusMode,
   onToggleDesktopFocusMode,
+  desktopFocusWidth = "standard",
+  onChangeDesktopFocusWidth,
   noteProse,
   mobileDefaultEditMemoId,
   pendingInsertFiles = null,
@@ -449,6 +468,9 @@ const RichEditorPane = ({
   preserveUnsavedContentFromMemoId: _preserveUnsavedContentFromMemoId,
   saveBlocked: _saveBlocked = false,
   isTrashView,
+  readOnly: readOnlyProp = false,
+  sharedOwnerLabel = null,
+  sharedNotebookName = null,
   notebooks,
   isLoading,
   contentSearchQuery = "",
@@ -478,6 +500,7 @@ const RichEditorPane = ({
   documentActionRequest,
   onDocumentActionConsumed,
   selectionActionBar,
+  rowTableLink,
   onOpenMemo,
   companionAvailable = false,
   beforeCompanionApply,
@@ -492,7 +515,6 @@ const RichEditorPane = ({
   const { t, i18n } = useTranslation();
   const { markdownTheme } = useMarkdownTheme();
   const queryClient = useQueryClient();
-  const resourceInsertionLimit = useMemo(createFileBatchQueue, []);
   const isSelectionMode = Boolean(selectionActionBar);
   // Keep field ownership and values in one React state update. memoRef changes
   // synchronously during hydration, before a new title/tags render can commit.
@@ -523,7 +545,6 @@ const RichEditorPane = ({
   const [editorStateVersion, setEditorStateVersion] = useState(0);
   const [editorContentVersion, setEditorContentVersion] = useState(0);
   const { chooseFailure: chooseImgBedFailure, failureDialog: imgBedFailureDialog } = useBrowserImgBedFailure(`${localDataScope}:${memo?.id ?? ""}`);
-  const [imageUploadState, setImageUploadState] = useState<"idle" | "compressing" | "uploading" | "error">("idle");
   const [imagePreview, setImagePreview] = useState<ImagePreviewRequestDetail | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [aiAssistantOpen, setAiAssistantOpenState] = useState(readAiSidebarOpen);
@@ -547,18 +568,39 @@ const RichEditorPane = ({
   const [noteLinkPickerOpen, setNoteLinkPickerOpen] = useState(false);
   const [secretBlockInsertOpen, setSecretBlockInsertOpen] = useState(false);
   const [noteLinkQuery, setNoteLinkQuery] = useState("");
+  const [noteLinkValidatingMemoId, setNoteLinkValidatingMemoId] = useState<string | null>(null);
+  const [noteLinkPickerError, setNoteLinkPickerError] = useState<string | null>(null);
+  const [noteLinkNotice, setNoteLinkNotice] = useState<string | null>(null);
+  const noteLinkNoticeTimerRef = useRef<number | null>(null);
+  const showNoteLinkNotice = useCallback((message: string) => {
+    setNoteLinkNotice(message);
+    if (noteLinkNoticeTimerRef.current !== null) {
+      window.clearTimeout(noteLinkNoticeTimerRef.current);
+    }
+    noteLinkNoticeTimerRef.current = window.setTimeout(() => {
+      noteLinkNoticeTimerRef.current = null;
+      setNoteLinkNotice(null);
+    }, 4000);
+  }, []);
+  useEffect(() => () => {
+    if (noteLinkNoticeTimerRef.current !== null) {
+      window.clearTimeout(noteLinkNoticeTimerRef.current);
+    }
+  }, []);
+  const getNoteLinkInsertBlockedMessage = useCallback((resolution: Exclude<NoteLinkResolution, { status: "valid" }>) => {
+    if (resolution.status === "offline") return t("noteLinkPicker.insertFailedOffline");
+    if (resolution.reason === "deleted") return t("noteLinkPicker.insertFailedDeleted");
+    if (resolution.reason === "forbidden") return t("noteLinkPicker.insertFailedForbidden");
+    return t("noteLinkPicker.insertFailedUnavailable");
+  }, [t]);
   const [noteLinkHintPosition, setNoteLinkHintPosition] = useState<NoteLinkHintPosition | null>(null);
-  const [externalLinkDialogOpen, setExternalLinkDialogOpen] = useState(false);
-  const [externalLinkDraft, setExternalLinkDraft] = useState<{ href: string; text: string; showTextField: boolean; canRemove: boolean }>({
-    href: "",
-    text: "",
-    showTextField: true,
-    canRemove: false,
-  });
-  const [mathFormulaOpen, setMathFormulaOpen] = useState(false);
-  const [attachmentTranscript, setAttachmentTranscript] = useState<AttachmentTranscript | null>(null);
-  const attachmentTranscriptAbortRef = useRef<AbortController | null>(null);
-  const [mathFormulaDraft, setMathFormulaDraft] = useState<MathFormulaDraft | null>(null);
+  const noteLinkHintVisibleRef = useRef(false);
+  noteLinkHintVisibleRef.current = noteLinkHintPosition !== null;
+  const clearNoteLinkHint = useCallback(() => {
+    if (noteLinkHintVisibleRef.current) {
+      setNoteLinkHintPosition(null);
+    }
+  }, []);
   const {
     menuTarget: resourceMenuTarget,
     dialog: resourceDialog,
@@ -659,13 +701,33 @@ const RichEditorPane = ({
     const container = aiLauncher.offsetParent;
     if (!(container instanceof HTMLElement)) return;
     // Follow the visible content edge, excluding the outline's scrollbar and
-    // inner padding. Frame tracking also covers the reading-gutter transition.
-    return autoUpdate(outlineContent, aiLauncher, () => {
+    // inner padding, without polling every animation frame during scroll/idle.
+    let lastRight: string | null = null;
+    const syncRight = () => {
       const contentRight = outlineContent.getBoundingClientRect().right
         - Number.parseFloat(getComputedStyle(outlineContent).paddingRight || "0");
-      aiLauncher.style.right = `${container.getBoundingClientRect().right - contentRight}px`;
-    }, { animationFrame: true });
-  }, [outlineContent, aiLauncher]);
+      const nextRight = `${Math.round((container.getBoundingClientRect().right - contentRight) * 100) / 100}px`;
+      if (nextRight !== lastRight) {
+        lastRight = nextRight;
+        aiLauncher.style.right = nextRight;
+      }
+    };
+    const stopAutoUpdate = autoUpdate(outlineContent, aiLauncher, syncRight, {
+      ancestorScroll: false,
+      ancestorResize: true,
+      elementResize: true,
+      layoutShift: false,
+    });
+    const containerObserver = new ResizeObserver(syncRight);
+    containerObserver.observe(container);
+    const scrollElement = editorScrollContainer;
+    scrollElement?.addEventListener("transitionend", syncRight);
+    return () => {
+      stopAutoUpdate();
+      containerObserver.disconnect();
+      scrollElement?.removeEventListener("transitionend", syncRight);
+    };
+  }, [outlineContent, aiLauncher, editorScrollContainer]);
   useLayoutEffect(() => {
     if (!outlineContent) aiLauncher?.style.removeProperty("right");
   }, [outlineContent, aiLauncher]);
@@ -690,8 +752,9 @@ const RichEditorPane = ({
     setEditorScrollContainer(element);
   }, []);
   const notebookOptions = useMemo(() => getNotebookMoveOptions(notebooks), [notebooks]);
-  const notebookName = notebookOptions.find((notebook) => notebook.id === memo?.notebookId)?.name;
-  const readOnly = isTrashView || Boolean(memo?.isDeleted);
+  const notebookName = sharedNotebookName ?? notebookOptions.find((notebook) => notebook.id === memo?.notebookId)?.name;
+  const isTrashReadOnly = isTrashView || Boolean(memo?.isDeleted);
+  const readOnly = Boolean(readOnlyProp) || isTrashReadOnly;
   const shareMemoId = memo && !readOnly && !isLocalMemoId(memo.id) ? memo.id : null;
   const shareStatusQuery = useQuery({
     queryKey: memoShareQueryKey(shareMemoId ?? ""),
@@ -749,9 +812,9 @@ const RichEditorPane = ({
     if (!desktopReadingProtection) return;
     setAiSidebarOpen(false);
     closeNoteReplaceRef.current();
-    setExternalLinkDialogOpen(false);
-    setMathFormulaOpen(false);
     setNoteLinkPickerOpen(false);
+    setNoteLinkPickerError(null);
+    setNoteLinkValidatingMemoId(null);
   }, [desktopReadingProtection, setAiSidebarOpen]);
 
   const memoRef = useRef<MemoDetail | null>(memo);
@@ -772,7 +835,6 @@ const RichEditorPane = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const openExternalLinkDialogRef = useRef<() => void>(() => undefined);
   const openMathFormulaRef = useRef<(kind?: "inline" | "block", range?: { from: number; to: number }) => void>(() => undefined);
-  const mathFormulaDraftRef = useRef<MathFormulaDraft | null>(null);
   const mathClickRef = useRef<(node: { attrs: Record<string, unknown> }, pos: number, kind: "inline" | "block") => void>(() => undefined);
   const mathematicsExtensionsRef = useRef(createEdgeEverMathematics({
     onInlineClick: (node, pos) => mathClickRef.current(node, pos, "inline"),
@@ -853,7 +915,11 @@ const RichEditorPane = ({
       openAi: () => openAiAssistantRef.current(),
       openAttachmentPicker: () => fileInputRef.current?.click(),
       openExternalLinkPicker: () => openExternalLinkDialogRef.current(),
-      openNoteLinkPicker: () => setNoteLinkPickerOpen(true),
+      openNoteLinkPicker: () => {
+        setNoteLinkPickerError(null);
+        setNoteLinkValidatingMemoId(null);
+        setNoteLinkPickerOpen(true);
+      },
       openMathFormula: (kind, range) => openMathFormulaRef.current(kind, range),
       canInsertSecretBlock: secretBlocksSupported,
       openSecretBlock: () => setSecretBlockInsertOpen(true),
@@ -879,16 +945,44 @@ const RichEditorPane = ({
     close: t("noteLinkPicker.close"),
     untitled: t("common.untitledMemo"),
     locale: i18n.resolvedLanguage ?? i18n.language,
+    chooseSection: t("noteLinkPicker.chooseSection"),
+    searchSectionPlaceholder: t("noteLinkPicker.searchSectionPlaceholder"),
+    wholeNote: t("noteLinkPicker.wholeNote"),
+    wholeNoteHint: t("noteLinkPicker.wholeNoteHint"),
+    loadingHeadings: t("noteLinkPicker.loadingHeadings"),
+    noHeadings: t("noteLinkPicker.noHeadings"),
+    emptyHeadings: t("noteLinkPicker.emptyHeadings"),
+    backToNotes: t("noteLinkPicker.backToNotes"),
   };
+  const repositoryRef = useRef(repository);
+  repositoryRef.current = repository;
+  const validateSuggestedNoteTargetRef = useRef<(item: MemoSummary) => Promise<boolean>>(async () => true);
+  const loadTargetMemoHeadingsRef = useRef<LoadTargetMemoHeadings>(async () => ({ ok: true, headings: [] }));
+  const noteReferenceCardLabels = useMemo<NoteReferenceCardLabels>(() => ({
+    linkedNoteFallback: t("noteLinkPicker.cardFallback"),
+    loading: t("noteLinkPicker.cardLoading"),
+    unavailable: t("noteLinkPicker.cardUnavailable"),
+    deleted: t("noteLinkPicker.cardDeleted"),
+    forbidden: t("noteLinkPicker.cardForbidden"),
+    offline: t("noteLinkPicker.cardOffline"),
+    retry: t("noteLinkPicker.cardRetry"),
+    remove: t("noteLinkPicker.cardRemove"),
+  }), [t]);
+  const {
+    extension: noteReferenceCardExtension,
+    snapshotRef: noteReferenceCardSnapshotRef,
+  } = useNoteReferenceCardExtension(noteReferenceCardLabels);
   const noteLinkSuggestionExtensionRef = useRef<ReturnType<typeof createNoteLinkSuggestionExtension> | null>(null);
   if (!noteLinkSuggestionExtensionRef.current) {
     noteLinkSuggestionExtensionRef.current = createNoteLinkSuggestionExtension({
       getCurrentMemoId: () => memoRef.current?.id ?? null,
       getLabels: () => noteLinkSuggestionLabelsRef.current,
       searchMemos: async (query) => {
-        const result = await repository.listMemos({ q: query, limit: 20, includeTotal: false });
+        const result = await repositoryRef.current.listMemos({ q: query, limit: 20, includeTotal: false });
         return result.memos;
       },
+      validateTarget: (item) => validateSuggestedNoteTargetRef.current(item),
+      loadTargetHeadings: (item) => loadTargetMemoHeadingsRef.current(item),
     });
   }
   const hydratingRef = useRef(false);
@@ -901,7 +995,6 @@ const RichEditorPane = ({
     memo?.id ?? null,
   );
   const editorInstanceMemoKey = editorInstanceMemoIdentityRef.current.instanceKey;
-  useEffect(() => setImageUploadState("idle"), [editorInstanceMemoKey]);
   const editorIsHydratedForCurrentMemo = isEditorInstanceHydratedForMemo(
     editorInstanceMemoIdentityRef.current,
     hydratedEditorMemoId,
@@ -1074,258 +1167,58 @@ const RichEditorPane = ({
     }
   }, [focusMobileInputTarget, isMobileViewport, memo?.id, mobileDefaultEditMemoId, onMobileDefaultEditConsumed, readOnly]);
 
-  const uploadEditorResource = useCallback(async (targetMemoId: string, uploadFile: File, isImage: boolean) => {
-    const mimeType = resolveResourceUploadMimeType(uploadFile.name, uploadFile.type);
-    if (mimeType !== uploadFile.type) uploadFile = new File([uploadFile], uploadFile.name, { type: mimeType, lastModified: uploadFile.lastModified });
-    const imageHost = isImage ? activeExternalImageHost() : null;
-    if (imageHost) {
-      const instanceKey = editorInstanceMemoIdentityRef.current.instanceKey;
-      const failure = imageHost === "imgbed" ? "settings.picgo.imgbed" : "settings.picgo";
-      const external = await uploadImageWithPicGo(uploadFile, {
-        title: t(`${failure}.failedTitle`), message: t(`${failure}.failedMessage`),
-        retry: t("settings.picgo.retry"), fallback: t("settings.picgo.fallback"), cancel: t("settings.picgo.cancel"),
-      }, { memoId: targetMemoId, chooseFailure: chooseImgBedFailure,
-        isActive: () => memoRef.current?.id === targetMemoId && editorInstanceMemoIdentityRef.current.instanceKey === instanceKey,
-      });
-      // PicGo or its failure dialog may outlive the original note/instance.
-      if (memoRef.current?.id !== targetMemoId || editorInstanceMemoIdentityRef.current.instanceKey !== instanceKey) {
-        throw new Error("The active note changed during image upload");
-      }
-      if (external) return external;
-    }
-    try {
-      const resource = (await repository.uploadMemoResource(targetMemoId, uploadFile)).resource;
-      return { ...resource, url: toDesktopResourceUrl(resource.url) };
-    } catch (error) {
-      if (!isDesktopResourceRuntime()) throw error;
-      const listed = await repository.listResources().catch(() => ({ resources: [] as Array<{ memoId?: string; url: string; filename?: string | null; kind?: string | null; mimeType?: string | null; byteSize?: number }> }));
-      const existing = findMatchingMemoResource(
-        listed.resources.filter((item) => item.memoId === targetMemoId),
-        uploadFile.name,
-        isImage ? "image" : "attachment",
-      );
-      if (existing) {
-        return {
-          kind: isImage ? "image" as const : "attachment" as const,
-          filename: existing.filename || uploadFile.name,
-          mimeType: existing.mimeType || uploadFile.type || null,
-          byteSize: existing.byteSize ?? uploadFile.size,
-          url: toDesktopResourceUrl(existing.url),
-        };
-      }
-      const staged = await stageDesktopResource(targetMemoId, uploadFile);
-      if (!staged) throw error;
-      return {
-        kind: isImage ? "image" as const : "attachment" as const,
-        filename: uploadFile.name,
-        mimeType: uploadFile.type || null,
-        byteSize: uploadFile.size,
-        url: `edgeever-staged://${staged.id}`,
-      };
-    }
-  }, [repository, t, chooseImgBedFailure]);
+  const {
+    imageUploadState,
+    uploadProgressText,
+    uploadConfirmedLabel,
+    insertResourceFiles,
+    uploadMarkdownPasteFiles,
+  } = useEditorResourceUpload({
+    repository,
+    queryClient,
+    t,
+    effectiveReadOnly,
+    editorInstanceMemoKey,
+    chooseImgBedFailure,
+    markDirtyStatus,
+    memoRef,
+    editorRef,
+    editorInstanceMemoIdentityRef,
+    editorCanvasInteractionVersionRef,
+    imageCompressionEnabledRef,
+    memoFieldsRef,
+    hydratedMemoIdRef,
+    hydratingRef,
+    hasUnsavedChangesRef,
+    persistResourceInsertionDraftRef,
+  });
 
-  const insertResourceFiles = useCallback((files: File[], dropPosition?: number) => {
-    const currentMemo = memoRef.current;
-    const currentEditor = editorRef.current;
-
-    if (!currentMemo || currentMemo.isDeleted || !currentEditor || !currentEditor.isEditable || files.length === 0) {
-      return false;
-    }
-
-    const requestedMemoId = currentMemo.id;
-    const requestedInstanceKey = editorInstanceMemoIdentityRef.current.instanceKey;
-    const resolveTargetMemoId = () => resolveEditorInsertionMemoId(
-      editorInstanceMemoIdentityRef.current,
-      requestedInstanceKey,
-      requestedMemoId,
-      memoRef.current?.id,
-    );
-    const interactionVersionAtRequest = editorCanvasInteractionVersionRef.current;
-    const placeholderPosition = dropPosition ?? currentEditor.state.selection.from;
-    const placeholderByFile = new Map(files.map((file) => [file,
-      createResourceUploadPlaceholder(file, {
-        imagePreparing: t("editor.uploadState.imagePreparing"),
-        fileWaiting: t("editor.uploadState.waitingToUpload"),
-      }),
-    ] as const));
-    const placeholders = [...placeholderByFile.values()];
-    placeholders.forEach((placeholder) => {
-      addImageUploadPlaceholder(currentEditor, placeholder, placeholderPosition);
-    });
-
-    void resourceInsertionLimit(async () => {
-      let resumeDesktopSync: (() => void) | null = null;
-      let stopTrackingInsertion: (() => void) | undefined;
-      try {
-        // A new desktop note can receive its durable ID while a file is being
-        // staged. Keep the note ID and staged resource together until the
-        // attachment has been inserted and its draft is durable locally.
-        if (isDesktopResourceRuntime()) {
-          resumeDesktopSync = await (await import("@/lib/desktop-sync")).pauseDesktopSyncForImport();
-        }
-        const insertionEditor = editorRef.current;
-        if (!resolveTargetMemoId() || !isEditorReady(insertionEditor) || !insertionEditor.isEditable) {
-          throw new Error("The note changed before the attachment could be inserted");
-        }
-
-        // Read the selection only after earlier resource insertions complete.
-        // Rapid consecutive pastes otherwise race with the same stale cursor.
-        let insertionTarget = dropPosition ?? getResourceInsertionTarget(insertionEditor.state.selection);
-        const trackInsertion: Parameters<typeof insertionEditor.on<"transaction">>[1] = ({ transaction }) => {
-          insertionTarget = mapResourceInsertionTarget(insertionTarget, transaction.mapping);
-        };
-        insertionEditor.on("transaction", trackInsertion);
-        stopTrackingInsertion = () => insertionEditor.off("transaction", trackInsertion);
-        setImageUploadState("uploading");
-
-        const results = await processFileUploadBatch(files, async (file) => {
-          const isImage = SUPPORTED_PASTE_IMAGE_TYPES.has(resolveResourceUploadMimeType(file.name, file.type));
-          const shouldCompress = isImage && imageCompressionEnabledRef.current;
-          const placeholder = placeholderByFile.get(file);
-          if (placeholder) updateImageUploadPlaceholder(editorRef.current, placeholder,
-            t(shouldCompress ? "editor.uploadState.imageCompressing" : "editor.uploadState.waitingToUpload"));
-          setImageUploadState(shouldCompress ? "compressing" : "uploading");
-          const preparedFile = shouldCompress ? (await compressImageForUpload(file)).file : file;
-          if (placeholder) updateImageUploadPlaceholder(editorRef.current, placeholder,
-            t("editor.uploadState.waitingToUpload"));
-          return preparedFile;
-        }, async (uploadFile, file) => {
-          const targetMemoId = resolveTargetMemoId();
-          if (!targetMemoId) throw new Error("The active note changed during attachment upload");
-          const isImage = SUPPORTED_PASTE_IMAGE_TYPES.has(resolveResourceUploadMimeType(file.name, file.type));
-          const placeholder = placeholderByFile.get(file);
-          setImageUploadState("uploading");
-          if (placeholder) updateImageUploadPlaceholder(editorRef.current, placeholder,
-            t("editor.uploadState.uploading"));
-          const resource = await uploadEditorResource(targetMemoId, uploadFile, isImage);
-          return resource;
-        });
-
-        const successfulResults = results.filter((result) => result.status === "fulfilled");
-        if (successfulResults.length > 0) {
-          void queryClient.invalidateQueries({ queryKey: ["resources"] });
-        }
-
-        const activeEditor = editorRef.current;
-        const activeMemoId = resolveTargetMemoId();
-        if (!activeMemoId || !isEditorReady(activeEditor) || !activeEditor.isEditable) {
-          throw new Error("The note changed before the attachment could be inserted");
-        }
-
-        const content = successfulResults.map(({ file, value: resource }) => {
-          const filename = resource.filename || file.name;
-          if (resource.kind === "image") {
-            registerImageUploadPreview(activeEditor, resource.url, file);
-            return {
-              type: "image",
-              attrs: {
-                src: resource.url,
-                alt: file.name,
-                title: file.name,
-                width: NEW_IMAGE_WIDTH_PERCENT,
-              },
-            };
-          }
-          if (isPdfAttachment(file.type, filename)) {
-            return {
-              type: "paragraph",
-              content: [{
-                type: "edgeeverPdfAttachment",
-                attrs: {
-                  url: resource.url,
-                  label: t("editor.attachmentLabel", { filename }),
-                  filename,
-                  mimeType: resource.mimeType || file.type || "application/pdf",
-                  byteSize: resource.byteSize,
-                  displayMode: "compact",
-                },
-              }],
-            };
-          }
-          return {
-            type: "paragraph",
-            content: [{
-              type: "edgeeverFileAttachment",
-              attrs: {
-                url: resource.url,
-                label: t("editor.attachmentLabel", { filename }),
-                filename,
-                mimeType: file.type,
-                byteSize: resource.byteSize,
-              },
-            }],
-          };
-        });
-
-        if (content.length > 0) {
-          // Drop anchors follow every document transaction, including edits made
-          // while this upload was queued. Never fall back to an unrelated caret
-          // if the user deleted the drop location or reset the document.
-          const mappedDropPosition = dropPosition === undefined ? undefined
-            : getImageUploadPlaceholderPosition(activeEditor.state, placeholders[0]!.id);
-          if (mappedDropPosition === null) {
-            throw new Error("The attachment drop location no longer exists");
-          }
-          const safeInsertionTarget = clampResourceInsertionTarget(
-            mappedDropPosition ?? insertionTarget,
-            activeEditor.state.doc.content.size,
-          );
-          const updateSelection = shouldSelectInsertedResources(
-            interactionVersionAtRequest,
-            editorCanvasInteractionVersionRef.current,
-          );
-          const insertion = activeEditor.chain();
-          if (updateSelection) {
-            insertion.focus();
-          }
-          const inserted = insertion
-            .command(insertUploadedResources(
-              safeInsertionTarget,
-              content,
-              updateSelection,
-            ))
-            .run();
-          if (!inserted) throw new Error("The attachment could not be inserted into the note");
-          if (!updateSelection) {
-            // ProseMirror can still map a cursor at the document boundary to a
-            // NodeSelection for the newly inserted block image. Honor the newer
-            // canvas click deterministically instead of trusting that mapping.
-            clearNodeSelectionAtDocumentEnd(activeEditor);
-          }
-          if (!getWritableEditorMemoFields(
-            memoFieldsRef.current,
-            activeMemoId,
-            hydratedMemoIdRef.current,
-            hydratingRef.current,
-          )) {
-            throw new Error("The attachment was inserted before the note finished loading");
-          }
-          await persistResourceInsertionDraftRef.current();
-          if (!hasUnsavedChangesRef.current) markDirtyStatus();
-        }
-
-        const failures = results.filter((result) => result.status === "rejected");
-        failures.forEach((result) => console.error("[editor] Attachment upload failed", result.reason));
-        setImageUploadState(failures.length > 0 ? "error" : "idle");
-      } catch (error) {
-        console.error("[editor] Attachment insertion failed", error);
-        setImageUploadState("error");
-      } finally {
-        stopTrackingInsertion?.();
-        resumeDesktopSync?.();
-        const placeholderEditor = editorRef.current;
-        placeholders.forEach((placeholder) => {
-          removeImageUploadPlaceholder(placeholderEditor, placeholder);
-        });
-        if (isEditorReady(placeholderEditor)) pruneImageUploadPreviews(placeholderEditor, placeholderEditor.state.doc);
-      }
-    });
-    return true;
-  }, [markDirtyStatus, queryClient, resourceInsertionLimit, t, uploadEditorResource]);
-
+  const pluginSnapshot = useSyncExternalStore(pluginHost.subscribe, pluginHost.getSnapshot, pluginHost.getSnapshot);
+  const pluginTaskActions = useMemo(
+    () => pluginSnapshot.editorActions
+      .filter((action) => action.scope === "task-item")
+      .map((action) => ({
+        key: `${action.pluginId}:${action.id}`,
+        title: action.title,
+        icon: action.icon,
+        onRun: () => {
+          void pluginHost.runEditorAction(action.pluginId, action.id).catch((error) => {
+            console.error("Plugin editor action failed", error);
+          });
+        },
+      })),
+    [pluginHost, pluginSnapshot.editorActions],
+  );
+  const currentNoteIdRef = useRef<string | null>(memo?.id ?? null);
+  currentNoteIdRef.current = memo?.id ?? null;
   const pluginEmbedExtension = useMemo(() => createPluginEmbedExtension(pluginHost), [pluginHost]);
-  const inlineFieldExtension = useMemo(() => createInlineFieldExtension(i18n.getFixedT(i18n.language)), [i18n, i18n.language]);
+  const inlineFieldExtension = useMemo(
+    () => createInlineFieldExtension(i18n.getFixedT(i18n.language), {
+      pluginHost,
+      getNoteId: () => currentNoteIdRef.current,
+    }),
+    [i18n, i18n.language, pluginHost],
+  );
   const editor = useEditor({
     extensions: [
       ...createEdgeEverDocumentExtensions({
@@ -1352,6 +1245,7 @@ const RichEditorPane = ({
         inline: false,
       }),
       ImageUploadPlaceholderExtension,
+      ActiveHeadingIndicator,
       Placeholder.configure({
         placeholder: () => aiSpaceShortcutEnabledRef.current
           ? t("editor.placeholder")
@@ -1359,6 +1253,7 @@ const RichEditorPane = ({
       }),
       slashCommandExtensionRef.current,
       noteLinkSuggestionExtensionRef.current,
+      noteReferenceCardExtension,
     ],
     content: memo
       ? resolveMemoContentDoc(memo.contentJson, memo.contentMarkdown)
@@ -1483,10 +1378,10 @@ const RichEditorPane = ({
         }
 
         const href = target.getAttribute("href");
-        const memoId = parseMemoLinkHref(href);
+        const memoTarget = parseMemoLinkTarget(href);
         event.preventDefault();
-        if (memoId) {
-          onOpenMemo?.(memoId);
+        if (memoTarget) {
+          onOpenMemo?.(memoTarget.memoId, memoTarget.heading ? { heading: memoTarget.heading } : undefined);
         } else if (href) {
           window.open(target.href, "_blank", "noopener,noreferrer");
         }
@@ -1534,6 +1429,57 @@ const RichEditorPane = ({
     onUnsafeRichTableEdit: setRichTableEditBlocked,
   });
   const useMarkdownSourceEditor = !useMobilePlainTextEditor && isMarkdownMode;
+  const {
+    retryNoteCard,
+    validateTargetForInsert,
+  } = useNoteReferenceCardSync({
+    editor,
+    snapshotRef: noteReferenceCardSnapshotRef,
+    memoId: memo?.id ?? null,
+    hydratedEditorMemoId,
+    editorStateVersion,
+    repository,
+    localDataScope,
+    notebooks,
+    editable: Boolean(memo && !effectiveReadOnly && editorIsHydratedForCurrentMemo),
+    labels: noteReferenceCardLabels,
+  });
+  validateSuggestedNoteTargetRef.current = async (target: MemoSummary) => {
+    const validation = await validateTargetForInsert(target);
+    if (validation.status !== "valid") {
+      showNoteLinkNotice(getNoteLinkInsertBlockedMessage(validation));
+      return false;
+    }
+    return true;
+  };
+  loadTargetMemoHeadingsRef.current = async (target: MemoSummary) => {
+    try {
+      const { memo: detail } = await repositoryRef.current.getMemo(target.id, true);
+      if (detail.isDeleted) {
+        return {
+          ok: false,
+          error: getNoteLinkInsertBlockedMessage({ status: "invalid", reason: "deleted" }),
+        };
+      }
+      if (
+        detail.structuredTable
+        || detail.diagramKind
+        || detail.infographic
+        || detail.poster
+        || detail.whiteboard
+        || detail.videoNote
+      ) {
+        return { ok: true, headings: [] };
+      }
+      const doc = resolveMemoContentDoc(detail.contentJson, detail.contentMarkdown);
+      return { ok: true, headings: extractDocHeadingAnchors(doc) };
+    } catch (error) {
+      return {
+        ok: false,
+        error: getNoteLinkInsertBlockedMessage(classifyNoteLinkLookupError(error)),
+      };
+    }
+  };
   headingShortcutSurfaceRef.current = {
     markdown: useMarkdownSourceEditor,
     plainText: useMobilePlainTextEditor,
@@ -1572,32 +1518,6 @@ const RichEditorPane = ({
     }
   };
 
-  const uploadMarkdownPasteFiles = useCallback(async (files: File[]) => {
-    const targetMemoId = memoRef.current?.id;
-    if (!targetMemoId || effectiveReadOnly) return "";
-    setImageUploadState("uploading");
-    const results = await processFileUploadBatch(files, async (file) => {
-      const shouldCompress = SUPPORTED_PASTE_IMAGE_TYPES.has(resolveResourceUploadMimeType(file.name, file.type)) && imageCompressionEnabledRef.current;
-      if (!shouldCompress) return file;
-      setImageUploadState("compressing");
-      return (await compressImageForUpload(file)).file;
-    }, async (uploadFile, file) => {
-      if (memoRef.current?.id !== targetMemoId) throw new Error("The active note changed during upload");
-      setImageUploadState("uploading");
-      return uploadEditorResource(targetMemoId, uploadFile, SUPPORTED_PASTE_IMAGE_TYPES.has(resolveResourceUploadMimeType(file.name, file.type)));
-    });
-    if (results.some((result) => result.status === "fulfilled")) {
-      void queryClient.invalidateQueries({ queryKey: ["resources"] });
-    }
-    const failed = results.some((result) => result.status === "rejected");
-    setImageUploadState(failed ? "error" : "idle");
-    if (failed) window.setTimeout(() => setImageUploadState("idle"), 2200);
-    return results
-      .filter((result) => result.status === "fulfilled")
-      .map((result) => resourceToMarkdown(result.value, result.file.name))
-      .join("\n\n");
-  }, [effectiveReadOnly, queryClient, uploadEditorResource]);
-
   useEffect(() => {
     const syncPreference = (event?: Event) => {
       const detail = event && event.type === AI_SPACE_SHORTCUT_CHANGED_EVENT
@@ -1618,213 +1538,72 @@ const RichEditorPane = ({
     };
   }, [editor]);
 
-  const insertMemoLink = useCallback((target: MemoSummary) => {
+  const insertMemoLink = useCallback(async (target: MemoSummary, heading?: string | null) => {
     if (!isEditorReady(editor) || effectiveReadOnly || target.id === memo?.id) {
+      return;
+    }
+
+    const activeMemoId = memo?.id ?? null;
+    setNoteLinkPickerError(null);
+    setNoteLinkValidatingMemoId(target.id);
+    const validation = await validateTargetForInsert(target);
+    setNoteLinkValidatingMemoId((current) => (current === target.id ? null : current));
+
+    if (!isEditorReady(editor) || memoRef.current?.id !== activeMemoId) {
+      return;
+    }
+    if (validation.status !== "valid") {
+      setNoteLinkPickerError(getNoteLinkInsertBlockedMessage(validation));
       return;
     }
 
     const { from, to } = editor.state.selection;
     const selectedText = editor.state.doc.textBetween(from, to, " ").trim();
+    const displayTitle = getMemoDisplayTitle(validation.memo.title ?? target.title, t("common.untitledMemo"));
     editor
       .chain()
       .focus()
       .insertContent({
         type: "text",
-        text: selectedText || getMemoDisplayTitle(target.title, t("common.untitledMemo")),
-        marks: [{ type: "link", attrs: { href: createMemoLinkHref(target.id), class: "edgeever-note-link" } }],
+        text: selectedText || formatNoteHeadingLinkText(displayTitle, heading),
+        marks: [{ type: "link", attrs: { href: createMemoLinkHref(validation.memo.id, heading), class: "edgeever-note-link" } }],
       })
       .run();
     setNoteLinkPickerOpen(false);
+    setNoteLinkPickerError(null);
     setNoteLinkQuery("");
-  }, [editor, effectiveReadOnly, memo?.id, t]);
+  }, [editor, effectiveReadOnly, getNoteLinkInsertBlockedMessage, memo?.id, t, validateTargetForInsert]);
 
-  const openExternalLinkDialog = useCallback(() => {
-    if (effectiveReadOnly || !memo) {
-      return;
-    }
-
-    if (useMarkdownSourceEditor) {
-      const selection = markdownSourceEditorRef.current?.getSelection() ?? { from: markdownSource.length, to: markdownSource.length };
-      const start = selection.from;
-      const end = selection.to;
-      const selected = markdownSource.slice(start, end);
-      const looksLikeUrl = /^(https?:\/\/\S+|www\.\S+)$/i.test(selected.trim());
-      setExternalLinkDraft({
-        href: looksLikeUrl ? selected.trim() : "",
-        text: looksLikeUrl ? "" : selected,
-        showTextField: !selected.trim() || looksLikeUrl,
-        canRemove: false,
-      });
-      setExternalLinkDialogOpen(true);
-      return;
-    }
-
-    if (!isEditorReady(editor) || useMobilePlainTextEditor) {
-      return;
-    }
-
-    if (editor.isActive("link")) {
-      const href = String(editor.getAttributes("link").href ?? "");
-      if (isAttachmentLinkHref(href)) {
-        return;
-      }
-      editor.chain().focus().extendMarkRange("link").run();
-    }
-
-    const { from, to, empty } = editor.state.selection;
-    const selectedText = editor.state.doc.textBetween(from, to, " ");
-    const activeHref = editor.isActive("link") ? String(editor.getAttributes("link").href ?? "") : "";
-    const looksLikeUrl = empty
-      ? false
-      : /^(https?:\/\/\S+|www\.\S+)$/i.test(selectedText.trim());
-
-    setExternalLinkDraft({
-      href: activeHref || (looksLikeUrl ? selectedText.trim() : ""),
-      text: selectedText,
-      showTextField: empty && !activeHref,
-      canRemove: Boolean(activeHref) && !isAttachmentLinkHref(activeHref),
-    });
-    setExternalLinkDialogOpen(true);
-  }, [
+  const {
+    externalLinkDialogOpen,
+    setExternalLinkDialogOpen,
+    externalLinkDraft,
+    openExternalLinkDialog,
+    applyExternalLink,
+    removeExternalLink,
+    externalLinkActive,
+    mathFormulaOpen,
+    setMathFormulaOpen,
+    mathFormulaDraft,
+    openMathFormula,
+    handleApplyMathFormula,
+    handleRemoveMathFormula,
+  } = useEditorLinkAndMathDialogs({
     editor,
-    effectiveReadOnly,
-    markdownSource,
     memo,
+    effectiveReadOnly,
+    desktopReadingProtection,
     useMarkdownSourceEditor,
     useMobilePlainTextEditor,
-  ]);
-
-  openExternalLinkDialogRef.current = openExternalLinkDialog;
-
-  const openMathFormula = useCallback((kind: "inline" | "block" = "inline", range?: { from: number; to: number }) => {
-    if (effectiveReadOnly || !isEditorReady(editor) || useMarkdownSourceEditor || useMobilePlainTextEditor) {
-      return;
-    }
-
-    if (!range) {
-      const existing = resolveMathFormulaTarget(editor);
-      if (existing) {
-        mathFormulaDraftRef.current = existing;
-        setMathFormulaDraft(existing);
-        setMathFormulaOpen(true);
-        return;
-      }
-    }
-
-    const from = range?.from ?? editor.state.selection.from;
-    const to = range?.to ?? editor.state.selection.to;
-    const draft: MathFormulaDraft = {
-      kind,
-      latex: range ? "" : selectedTextAsLatex(editor),
-      from,
-      to,
-    };
-    mathFormulaDraftRef.current = draft;
-    setMathFormulaDraft(draft);
-    setMathFormulaOpen(true);
-  }, [editor, effectiveReadOnly, useMarkdownSourceEditor, useMobilePlainTextEditor]);
-
-  openMathFormulaRef.current = openMathFormula;
-  mathClickRef.current = (_node, pos, kind) => {
-    if (effectiveReadOnly || !isEditorReady(editor) || useMarkdownSourceEditor || useMobilePlainTextEditor) {
-      return;
-    }
-    const existing = resolveMathFormulaTarget(editor, pos) ?? {
-      kind,
-      latex: String(_node.attrs.latex ?? ""),
-      pos,
-    };
-    mathFormulaDraftRef.current = existing;
-    setMathFormulaDraft(existing);
-    setMathFormulaOpen(true);
-  };
-
-  const applyExternalLink = useCallback(
-    ({ href, text }: { href: string; text: string }) => {
-      if (effectiveReadOnly) {
-        return;
-      }
-
-      if (useMarkdownSourceEditor) {
-        const selection = markdownSourceEditorRef.current?.getSelection() ?? { from: markdownSource.length, to: markdownSource.length };
-        const start = selection.from;
-        const end = selection.to;
-        const selected = markdownSource.slice(start, end);
-        const label = selected.trim() ? selected : text;
-        const snippet = formatMarkdownLink(label, href);
-        const { next, caret } = insertMarkdownSnippet(markdownSource, snippet, start, end);
-        setMarkdownSource(next);
-        markDirtyStatus();
-        window.requestAnimationFrame(() => {
-          markdownSourceEditorRef.current?.focus();
-          markdownSourceEditorRef.current?.setSelection(caret, caret);
-        });
-        return;
-      }
-
-      if (!isEditorReady(editor)) {
-        return;
-      }
-
-      const inLink = editor.isActive("link");
-      if (inLink) {
-        editor.chain().focus().extendMarkRange("link").run();
-      }
-
-      const { from, to, empty } = editor.state.selection;
-      const selectedText = editor.state.doc.textBetween(from, to, "\n");
-
-      if (!empty || inLink) {
-        const label = selectedText || text || href;
-        editor
-          .chain()
-          .focus()
-          .insertContentAt(
-            { from, to },
-            {
-              type: "text",
-              text: label,
-              marks: [{ type: "link", attrs: { href, target: "_blank" } }],
-            }
-          )
-          .run();
-        return;
-      }
-
-      editor
-        .chain()
-        .focus()
-        .insertContent({
-          type: "text",
-          text: text || href,
-          marks: [{ type: "link", attrs: { href, target: "_blank" } }],
-        })
-        .run();
-    },
-    [editor, effectiveReadOnly, markdownSource, useMarkdownSourceEditor]
-  );
-
-  const removeExternalLink = useCallback(() => {
-    if (!isEditorReady(editor) || effectiveReadOnly) {
-      return;
-    }
-    editor.chain().focus().extendMarkRange("link").unsetLink().run();
-  }, [editor, effectiveReadOnly]);
-
-  const externalLinkActive = useMemo(() => {
-    if (!isEditorReady(editor) || useMarkdownSourceEditor || useMobilePlainTextEditor) {
-      return false;
-    }
-    try {
-      if (!editor.isActive("link")) {
-        return false;
-      }
-      const href = String(editor.getAttributes("link").href ?? "");
-      return Boolean(href) && !isAttachmentLinkHref(href);
-    } catch {
-      return false;
-    }
-  }, [editor, editorStateVersion, useMarkdownSourceEditor, useMobilePlainTextEditor]);
+    markdownSource,
+    setMarkdownSource,
+    markdownSourceEditorRef,
+    markDirtyStatus,
+    editorStateVersion,
+    openExternalLinkDialogRef,
+    openMathFormulaRef,
+    mathClickRef,
+  });
 
   const cancelResourceMenuHide = useCallback(() => {
     if (resourceMenuHideTimerRef.current !== null) {
@@ -1888,7 +1667,7 @@ const RichEditorPane = ({
 
     const href = hover.link.getAttribute("href") || "";
     cancelResourceMenuHide();
-    setNoteLinkHintPosition(null);
+    clearNoteLinkHint();
     showResourceMenu({
       kind: "attachment",
       element: hover.toolbar ?? undefined,
@@ -1898,13 +1677,18 @@ const RichEditorPane = ({
       position: hover.toolbar ? { left: 0, top: 0, placement: "above" } : getNoteLinkHintPosition(hover.link),
     });
     return true;
-  }, [cancelResourceMenuHide, isMobileViewport, showResourceMenu]);
+  }, [cancelResourceMenuHide, clearNoteLinkHint, isMobileViewport, showResourceMenu]);
 
   const showEditorLinkOpenHint = useCallback((target: EventTarget | null) => {
     const link = getEditorNavigableLinkFromEventTarget(target);
-    const href = link?.getAttribute("href");
+    if (!link) {
+      clearNoteLinkHint();
+      return;
+    }
+
+    const href = link.getAttribute("href");
     if (parseMemoLinkHref(href) || parseHeadingAnchorHref(href)) {
-      setNoteLinkHintPosition(null);
+      clearNoteLinkHint();
       return;
     }
 
@@ -1912,12 +1696,8 @@ const RichEditorPane = ({
       return;
     }
 
-    if (link) {
-      setNoteLinkHintPosition(getNoteLinkHintPosition(link));
-    } else {
-      setNoteLinkHintPosition(null);
-    }
-  }, [editor?.isEditable, editorLinkOpenMode, isMobileViewport]);
+    setNoteLinkHintPosition(getNoteLinkHintPosition(link));
+  }, [clearNoteLinkHint, editor?.isEditable, editorLinkOpenMode, isMobileViewport]);
 
   const handleEditorMouseOver = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     if (showAttachmentMenu(event.target)) return;
@@ -1936,17 +1716,67 @@ const RichEditorPane = ({
     if (!link || (event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) {
       return;
     }
-    setNoteLinkHintPosition(null);
-  }, [scheduleResourceMenuHide]);
+    clearNoteLinkHint();
+  }, [clearNoteLinkHint, scheduleResourceMenuHide]);
 
   const handleEditorClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
-    const noteLink = getNoteLinkFromEventTarget(event.target);
-    const memoId = parseMemoLinkHref(noteLink?.getAttribute("href"));
-    if (shouldOpenInternalNoteLink(event, memoId)) {
+    const noteCardAction = getNoteReferenceCardActionFromEventTarget(event.target);
+    if (noteCardAction) {
       event.preventDefault();
       event.stopPropagation();
       setNoteLinkHintPosition(null);
-      onOpenMemo?.(memoId as string);
+      if (noteCardAction.dataset.noteCardAction === "retry") {
+        const targetMemoId = noteCardAction.dataset.noteCardMemoId;
+        if (targetMemoId) void retryNoteCard(targetMemoId);
+      } else if (noteCardAction.dataset.noteCardAction === "remove") {
+        const pos = Number(noteCardAction.dataset.noteCardPos);
+        const size = Number(noteCardAction.dataset.noteCardSize);
+        if (
+          Number.isInteger(pos)
+          && Number.isInteger(size)
+          && pos >= 0
+          && size > 0
+          && isEditorReady(editor)
+          && !effectiveReadOnly
+        ) {
+          const node = editor.state.doc.nodeAt(pos);
+          if (node && node.type.name === "paragraph" && node.nodeSize === size) {
+            editor.chain().focus().deleteRange({ from: pos, to: pos + size }).run();
+          }
+        }
+      }
+      return;
+    }
+
+    const noteCard = getNoteReferenceCardFromEventTarget(event.target);
+    if (noteCard) {
+      const cardMemoId = noteCard.dataset.noteCardMemoId ?? null;
+      const cardStatus = noteCard.dataset.noteCardStatus;
+      if (cardStatus === "invalid") {
+        event.preventDefault();
+        event.stopPropagation();
+        setNoteLinkHintPosition(null);
+        const reason = (noteCard.dataset.noteCardReason ?? null) as NoteLinkInvalidReason | null;
+        showNoteLinkNotice(resolveInvalidReasonLabel(reason, noteReferenceCardLabels));
+        return;
+      }
+      if (shouldOpenInternalNoteLink(event, cardMemoId)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setNoteLinkHintPosition(null);
+        const cardHeading = noteCard.dataset.noteCardHeading ?? null;
+        onOpenMemo?.(cardMemoId as string, cardHeading ? { heading: cardHeading } : undefined);
+        return;
+      }
+    }
+
+    const noteLink = getNoteLinkFromEventTarget(event.target);
+    const memoTarget = parseMemoLinkTarget(noteLink?.getAttribute("href"));
+    if (shouldOpenInternalNoteLink(event, memoTarget?.memoId ?? null)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setNoteLinkHintPosition(null);
+      onOpenMemo?.(memoTarget!.memoId, memoTarget?.heading ? { heading: memoTarget.heading } : undefined);
       return;
     }
 
@@ -1996,7 +1826,7 @@ const RichEditorPane = ({
         });
       }
     }
-  }, [editor, effectiveReadOnly, isMobileViewport, onOpenMemo, showEditorLinkOpenHint]);
+  }, [editor, effectiveReadOnly, isMobileViewport, noteReferenceCardLabels, onOpenMemo, retryNoteCard, showEditorLinkOpenHint, showNoteLinkNotice]);
 
   const handleEditorFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
     if (showAttachmentMenu(event.target)) return;
@@ -2038,13 +1868,7 @@ const RichEditorPane = ({
   useEffect(() => {
     setNoteLinkHintPosition(null);
     resetResourceActions();
-    setAttachmentTranscript(null);
   }, [memo?.id, isMarkdownMode, resetResourceActions]);
-
-  useEffect(() => () => {
-    attachmentTranscriptAbortRef.current?.abort();
-    attachmentTranscriptAbortRef.current = null;
-  }, [memo?.id, isMarkdownMode]);
 
   useEffect(() => () => {
     if (resourceMenuHideTimerRef.current !== null) {
@@ -2118,6 +1942,10 @@ const RichEditorPane = ({
     closeReplace: closeNoteReplace,
     highlightQuery: noteSearchHighlightQuery,
     highlightIndex: noteSearchHighlightIndex,
+    highlightRegex: noteSearchHighlightRegex,
+    regexEnabled: noteSearchRegexEnabled,
+    regexInvalid: noteSearchRegexInvalid,
+    toggleRegex: toggleNoteSearchRegex,
     closeSearch: closeNoteSearch,
     inputRef: noteSearchInputRef,
     matchLabel: noteSearchMatchLabel,
@@ -2161,8 +1989,25 @@ const RichEditorPane = ({
       || !isEditorReady(editor)
     ) return;
     handledPluginNavigationRequestRef.current = pluginNavigationRequest.id;
-    openNoteSearchWithQuery(pluginNavigationRequest.search);
-  }, [editor, hydratedEditorMemoId, memo?.id, openNoteSearchWithQuery, pluginNavigationRequest]);
+    if (pluginNavigationRequest.search) {
+      openNoteSearchWithQuery(pluginNavigationRequest.search);
+    }
+    const targetHeading = pluginNavigationRequest.heading?.trim();
+    if (!targetHeading || useMarkdownSourceEditor) return;
+    const targetMemoId = memo.id;
+    const frame = requestAnimationFrame(() => {
+      if (memoRef.current?.id !== targetMemoId || !isEditorReady(editor)) return;
+      if (!scrollEditorToHeadingAnchor(editor.view, targetHeading)) {
+        const prefersReducedMotion = typeof window.matchMedia === "function"
+          && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        editorScrollContainerRef.current?.scrollTo({
+          top: 0,
+          behavior: prefersReducedMotion ? "instant" : "smooth",
+        });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editor, hydratedEditorMemoId, memo?.id, openNoteSearchWithQuery, pluginNavigationRequest, useMarkdownSourceEditor]);
 
   useEffect(() => {
     if (!isEditorReady(editor)) {
@@ -3238,6 +3083,7 @@ const RichEditorPane = ({
         setSaveConflictInfo(null);
         setSaveState(queued ? "queued" : "saved");
         if (!queued) {
+          void queryClient.invalidateQueries({ queryKey: ["memo-connector-links", savedMemo.id] });
           window.setTimeout(() => setSaveState("idle"), 1400);
         }
         return;
@@ -3391,9 +3237,44 @@ const RichEditorPane = ({
     return () => onRegisterPendingSave(null);
   }, [onRegisterPendingSave]);
 
+  const [connectorPushOpen, setConnectorPushOpen] = useState(false);
+  const memoConnectorLinksQuery = useQuery({
+    queryKey: ["memo-connector-links", memo?.id],
+    queryFn: () => api.listMemoConnectorLinks(memo!.id),
+    enabled: Boolean(memo?.id && !isLocalMemoId(memo.id) && !readOnly),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const memoConnectorLinks = memoConnectorLinksQuery.data?.links ?? [];
+  const primaryConnectorLink = useMemo(
+    () => memoConnectorLinks.find((link) => link.syncState === "conflict" || link.syncState === "error")
+      ?? memoConnectorLinks.find((link) => link.hasLocalChanges)
+      ?? memoConnectorLinks[0]
+      ?? null,
+    [memoConnectorLinks],
+  );
+  const connectorHasConflict = memoConnectorLinks.some((link) => link.syncState === "conflict" || link.syncState === "error");
+  const connectorHasLocalChanges = hasUnsavedChanges || memoConnectorLinks.some((link) => link.hasLocalChanges);
+  const connectorLinkNames = useMemo(
+    () =>
+      memoConnectorLinks
+        .map((link) => link.connectorName || formatConnectorProviderShortName(link.providerId, t))
+        .filter((name, index, list) => Boolean(name) && list.indexOf(name) === index)
+        .join(" / "),
+    [memoConnectorLinks, t],
+  );
+  const connectorStatusTooltip = connectorHasConflict
+    ? t("connectors.pushDialog.headerConflictTooltip")
+    : connectorHasLocalChanges
+      ? t("connectors.pushDialog.headerDirtyTooltip")
+      : t("connectors.pushDialog.headerSyncedTooltip");
+  const connectorButtonTooltip = connectorLinkNames
+    ? `${connectorLinkNames} · ${connectorStatusTooltip}`
+    : connectorStatusTooltip;
   const editorShortcutBlocked = Boolean(
     historyOpen ||
       shareOpen ||
+      connectorPushOpen ||
       mobileNotebookSheetOpen ||
       noteLinkPickerOpen ||
       secretBlockInsertOpen ||
@@ -3553,88 +3434,18 @@ const RichEditorPane = ({
     downloadResourceDirectly(target);
   }, [clearResourceActionError, downloadResourceDirectly, hideResourceMenu]);
 
-  const handleResourceTranscribe = useCallback(async (target: ResourceMenuTarget) => {
-    const currentMemoId = memoRef.current?.id;
-    if (!currentMemoId || target.kind !== "attachment" || !target.resourceId) return;
-    attachmentTranscriptAbortRef.current?.abort();
-    const controller = new AbortController();
-    attachmentTranscriptAbortRef.current = controller;
-    hideResourceMenu();
-    setAttachmentTranscript({ memoId: currentMemoId, target, text: "", loading: true, completedSegments: 0, error: null });
-    try {
-      const { transcribeNoteResource } = await import("@/lib/transcribe-note-resource");
-      const result = await transcribeNoteResource(currentMemoId, target.resourceId, controller.signal, (completedSegments) => {
-        if (attachmentTranscriptAbortRef.current !== controller) return;
-        setAttachmentTranscript((current) => current?.memoId === currentMemoId && current.target.element === target.element
-          ? { ...current, completedSegments }
-          : current);
-      });
-      if (attachmentTranscriptAbortRef.current !== controller) return;
-      const activeEditor = editorRef.current;
-      if (result.text.trim() && activeEditor?.isEditable && memoRef.current?.id === currentMemoId) {
-        try {
-          if (insertTranscriptAfterAttachment(
-            activeEditor,
-            target,
-            result.text,
-            t("speechTranscription.resultTitle"),
-            target.element,
-          )) {
-            setAttachmentTranscript(null);
-            return;
-          }
-        } catch {
-          // Keep the recognized text available in the inline card if insertion fails.
-        }
-      }
-      setAttachmentTranscript((current) => current?.memoId === currentMemoId && current.target.element === target.element
-        ? { ...current, text: result.text, loading: false,
-          error: result.text.trim() ? null : t("speechTranscription.recognizeFailed") }
-        : current);
-    } catch (error) {
-      if (attachmentTranscriptAbortRef.current !== controller || controller.signal.aborted) return;
-      setAttachmentTranscript((current) => current?.memoId === currentMemoId && current.target.element === target.element
-        ? { ...current, loading: false, error: error instanceof SpeechProviderReachabilityError
-          ? t(error.platform === "browser"
-            ? "speechTranscription.browserDirectUnavailable" : "speechTranscription.desktopDirectUnavailable")
-          : error instanceof Error ? error.message : t("speechTranscription.recognizeFailed") }
-        : current);
-    } finally {
-      if (attachmentTranscriptAbortRef.current === controller) attachmentTranscriptAbortRef.current = null;
-    }
-  }, [hideResourceMenu, t]);
-
-  const dismissAttachmentTranscript = useCallback(() => {
-    attachmentTranscriptAbortRef.current?.abort();
-    attachmentTranscriptAbortRef.current = null;
-    setAttachmentTranscript(null);
-  }, []);
-
-  const retryAttachmentTranscript = useCallback(() => {
-    if (attachmentTranscript) void handleResourceTranscribe(attachmentTranscript.target);
-  }, [attachmentTranscript, handleResourceTranscribe]);
-
-  const insertAttachmentTranscript = useCallback(() => {
-    const activeEditor = editorRef.current;
-    if (!activeEditor?.isEditable || !attachmentTranscript?.text ||
-      attachmentTranscript.memoId !== memoRef.current?.id) return;
-    if (insertTranscriptAfterAttachment(
-      activeEditor,
-      attachmentTranscript.target,
-      attachmentTranscript.text,
-      t("speechTranscription.resultTitle"),
-      attachmentTranscript.target.element,
-    )) setAttachmentTranscript(null);
-  }, [attachmentTranscript, t]);
-
-  const attachmentTranscriptContext = useMemo<AttachmentTranscriptContextValue>(() => ({
-    transcript: attachmentTranscript?.memoId === memo?.id ? attachmentTranscript : null,
-    canInsert: Boolean(editor?.isEditable && !effectiveReadOnly && !useMarkdownSourceEditor && !useMobilePlainTextEditor),
-    onDismiss: dismissAttachmentTranscript,
-    onRetry: retryAttachmentTranscript,
-    onInsert: insertAttachmentTranscript,
-  }), [attachmentTranscript, dismissAttachmentTranscript, editor?.isEditable, effectiveReadOnly,
-    insertAttachmentTranscript, memo?.id, retryAttachmentTranscript, useMarkdownSourceEditor, useMobilePlainTextEditor]);
+  const { handleResourceTranscribe, attachmentTranscriptContext } = useEditorAttachmentTranscript({
+    memoId: memo?.id,
+    isMarkdownMode,
+    editor,
+    editorRef,
+    memoRef,
+    effectiveReadOnly,
+    useMarkdownSourceEditor,
+    useMobilePlainTextEditor,
+    hideResourceMenu,
+    t,
+  });
 
   const showResourceCopyNotice = useCallback((status: "copied" | "error") => {
     if (resourceCopyNoticeTimerRef.current !== null) window.clearTimeout(resourceCopyNoticeTimerRef.current);
@@ -3985,8 +3796,8 @@ const RichEditorPane = ({
       : imageUploadState === "compressing"
         ? t("editor.uploadState.compressing")
         : imageUploadState === "uploading"
-          ? t("editor.uploadState.uploading")
-          : null;
+          ? uploadProgressText ?? t("editor.uploadState.uploading")
+          : uploadConfirmedLabel;
 
   const mobileStatusLabel = imageUploadLabel ?? saveLabel;
   const mobileStatusClassName =
@@ -4156,15 +3967,23 @@ const RichEditorPane = ({
     && !useMobilePlainTextEditor
     && !useMarkdownSourceEditor
     && !phonePreviewOpen;
+  const showCompactDocumentOutline = !showDocumentOutline
+    && !useMobilePlainTextEditor
+    && !useMarkdownSourceEditor
+    && !phonePreviewOpen;
   const outlineReservesSpace = showDocumentOutline && !editorOutlineCollapsed;
-  const compactEditorReadingGutter = shouldCompactEditorReadingGutter({
+  const focusWidthLayout = resolveDesktopFocusWidthLayout(desktopFocusWidth);
+  const focusContentMaxWidth = focusWidthLayout.contentMaxWidth ?? `var(--editor-content-max-width, ${EDITOR_CONTENT_MAX_WIDTH})`;
+  const compactEditorReadingGutter = (desktopFocusMode && focusWidthLayout.forceCompactGutter) || shouldCompactEditorReadingGutter({
     desktopColumn: isDesktopColumn,
     columnWidth: Math.max(0, editorColumnWidth - editorScrollbarGutter * 2),
-    articleMaxWidth: Number.parseInt(EDITOR_CONTENT_MAX_WIDTH, 10),
+    articleMaxWidth: desktopFocusMode
+      ? focusWidthLayout.articleMaxWidthPx
+      : Number.parseInt(EDITOR_CONTENT_MAX_WIDTH, 10),
     reservedBesideArticle: outlineReservesSpace
       ? Number.parseInt(EDITOR_OUTLINE_WIDTH, 10) + EDITOR_ARTICLE_ROW_GAP_PX
       : 0,
-    focusRow: desktopFocusMode,
+    focusRow: desktopFocusMode && focusWidthLayout.constrainRow,
   });
   const savedQuietly = saveState !== "saving"
     && saveState !== "error"
@@ -4177,64 +3996,80 @@ const RichEditorPane = ({
     <div className="relative flex h-full min-w-0 bg-transparent">
       <div ref={editorColumnRef} className="relative flex h-full min-w-0 min-h-0 flex-1 flex-col">
       {selectionActionBar}
-      <ExternalLinkDialog
-        open={externalLinkDialogOpen}
-        onOpenChange={setExternalLinkDialogOpen}
-        initialHref={externalLinkDraft.href}
-        initialText={externalLinkDraft.text}
-        showTextField={externalLinkDraft.showTextField}
-        canRemove={externalLinkDraft.canRemove}
-        onApply={applyExternalLink}
-        onRemove={removeExternalLink}
-      />
-      <MathFormulaDialog
-        open={mathFormulaOpen}
-        draft={mathFormulaDraft}
-        onOpenChange={setMathFormulaOpen}
-        onApply={(draft) => {
-          if (!isEditorReady(editor) || effectiveReadOnly) return;
-          const stored = mathFormulaDraftRef.current;
-          applyMathFormula(editor, {
-            ...draft,
-            from: stored?.from ?? draft.from,
-            to: stored?.to ?? draft.to,
-            pos: stored?.pos ?? draft.pos,
-          });
-          // Keep the selection the insert left after the formula; focusing
-          // `from` put the caret back in front of it, so typing went there.
-          editor.chain().focus(null, { scrollIntoView: true }).run();
-        }}
-        onRemove={
-          mathFormulaDraft && typeof mathFormulaDraft.pos === "number"
-            ? () => {
-              if (!isEditorReady(editor) || effectiveReadOnly) return;
-              const stored = mathFormulaDraftRef.current;
-              const pos = stored?.pos ?? mathFormulaDraft.pos;
-              if (typeof pos !== "number") return;
-              deleteMathFormula(editor, { kind: stored?.kind ?? mathFormulaDraft.kind, pos });
-              editor.chain().focus(pos, { scrollIntoView: true }).run();
-            }
-            : undefined
-        }
-      />
       <SecretBlockInsertDialog editor={editor} open={secretBlockInsertOpen} onOpenChange={setSecretBlockInsertOpen} />
+      {externalLinkDialogOpen && (
+        <Suspense fallback={<DeferredToolLoading />}>
+          <ExternalLinkDialog
+            open={externalLinkDialogOpen}
+            onOpenChange={setExternalLinkDialogOpen}
+            initialHref={externalLinkDraft.href}
+            initialText={externalLinkDraft.text}
+            showTextField={externalLinkDraft.showTextField}
+            canRemove={externalLinkDraft.canRemove}
+            onApply={applyExternalLink}
+            onRemove={removeExternalLink}
+          />
+        </Suspense>
+      )}
+      {mathFormulaOpen && (
+        <Suspense fallback={<DeferredToolLoading />}>
+          <MathFormulaDialog
+            open={mathFormulaOpen}
+            draft={mathFormulaDraft}
+            onOpenChange={setMathFormulaOpen}
+            onApply={handleApplyMathFormula}
+            onRemove={handleRemoveMathFormula}
+          />
+        </Suspense>
+      )}
+      {noteLinkNotice && (
+        <div
+          role="alert"
+          className="absolute left-3 right-3 top-14 z-30 flex max-w-xl items-center gap-2 rounded-lg border border-amber-200/90 bg-amber-50/95 px-3 py-2 text-xs font-medium text-amber-900 shadow-lg backdrop-blur sm:left-5 sm:right-auto dark:border-amber-900/70 dark:bg-amber-950/90 dark:text-amber-200"
+        >
+          <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{noteLinkNotice}</span>
+          <button
+            type="button"
+            className="rounded p-0.5 text-amber-700 hover:bg-amber-200/50 dark:text-amber-300 dark:hover:bg-amber-900/50"
+            aria-label={t("noteLinkPicker.close")}
+            onClick={() => setNoteLinkNotice(null)}
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {noteLinkPickerOpen && (
-        <EditorNoteLinkPicker
-          query={noteLinkQuery}
-          isLoading={noteLinkResultsQuery.isLoading}
-          memos={noteLinkResultsQuery.data?.memos ?? []}
-          currentMemoId={memo.id}
-          onQueryChange={setNoteLinkQuery}
-          onClose={() => setNoteLinkPickerOpen(false)}
-          onInsert={insertMemoLink}
-        />
+        <Suspense fallback={<DeferredToolLoading />}>
+          <EditorNoteLinkPicker
+            query={noteLinkQuery}
+            isLoading={noteLinkResultsQuery.isLoading}
+            memos={noteLinkResultsQuery.data?.memos ?? []}
+            currentMemoId={memo.id}
+            validatingMemoId={noteLinkValidatingMemoId}
+            errorMessage={noteLinkPickerError}
+            onQueryChange={(nextQuery) => {
+              setNoteLinkPickerError(null);
+              setNoteLinkQuery(nextQuery);
+            }}
+            onClose={() => {
+              setNoteLinkPickerOpen(false);
+              setNoteLinkPickerError(null);
+              setNoteLinkValidatingMemoId(null);
+            }}
+            onInsert={(target, heading) => {
+              void insertMemoLink(target, heading);
+            }}
+            onLoadHeadings={(target) => loadTargetMemoHeadingsRef.current(target)}
+          />
+        </Suspense>
       )}
       <header className="shrink-0 border-b border-[var(--workspace-divider)] bg-transparent">
         <div className={MEMO_EDITOR_TOP_ROW_CLASS_NAME}>
           <div
             className={cn(
               "flex min-w-0 flex-1",
-              desktopFocusMode && "mx-auto w-full max-w-[1400px]",
+              desktopFocusMode && (focusWidthLayout.constrainRow ? "mx-auto w-full max-w-[1400px]" : "mx-auto w-full"),
             )}
             style={editorColumnMatchesArticle && editorScrollbarGutter > 0 ? { paddingRight: editorScrollbarGutter } : undefined}
           >
@@ -4245,7 +4080,9 @@ const RichEditorPane = ({
               isDesktopColumn && desktopFocusMode && "mx-auto",
             )}
             style={{
-              ...(isDesktopColumn && desktopFocusMode ? { maxWidth: EDITOR_CONTENT_MAX_WIDTH } : {}),
+              ...(isDesktopColumn && desktopFocusMode && focusContentMaxWidth !== "none"
+                ? { maxWidth: focusContentMaxWidth }
+                : {}),
               ...(titleStatusClearancePx > 0 ? { paddingRight: titleStatusClearancePx } : {}),
             }}
           >
@@ -4307,8 +4144,28 @@ const RichEditorPane = ({
               persistCurrentDraft(title, nextTagsText, getMobilePlainTextValue());
               markDirty();
             }}
+            densityKey={rowTableLink?.title ?? ""}
             trailingActions={(
               <>
+                {rowTableLink ? (
+                  <IconTooltip label={t("structuredTable.linkedTableTooltip", { name: rowTableLink.title })}>
+                    <button
+                      type="button"
+                      data-testid="row-table-link"
+                      className="edgeever-editor-row-table-link inline-flex h-7 max-w-[10rem] shrink-0 items-center gap-1 rounded-md border border-transparent bg-transparent px-2 text-xs font-medium text-slate-600 outline-none transition hover:border-slate-200 hover:bg-slate-50 hover:text-slate-900 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-900/10"
+                      aria-label={t("structuredTable.linkedTableTooltip", { name: rowTableLink.title })}
+                      onClick={() => {
+                        void (async () => {
+                          if (hasUnsavedChangesRef.current) await saveMutation.mutateAsync();
+                          rowTableLink.onOpen();
+                        })().catch(() => setSaveState("error"));
+                      }}
+                    >
+                      <Table2 className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                      <span className="edgeever-editor-row-table-label min-w-0 truncate">{rowTableLink.title}</span>
+                    </button>
+                  </IconTooltip>
+                ) : null}
                 {!readOnly && (
                   <IconTooltip label={`${t(desktopReadingProtection ? "editor.disableReadingProtection" : "editor.enableReadingProtection")} (${formatShortcutBinding(shortcutSettings.toggleReadingProtection)})`}>
                     <Button
@@ -4338,20 +4195,24 @@ const RichEditorPane = ({
               <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-slate-400 sm:inline">
                 {t("editor.characterCount", { count: characterCount })}
               </span>
-            {imageUploadState !== "idle" && (
+            {(imageUploadState !== "idle" || Boolean(uploadConfirmedLabel)) && (
               <span
                 className={cn(
                   "hidden rounded-md px-2 py-1 text-xs font-medium md:inline-flex",
                   imageUploadState === "error"
                     ? "bg-rose-50 text-rose-700"
-                    : "bg-slate-100 text-slate-700"
+                    : imageUploadState === "idle" && uploadConfirmedLabel
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-slate-100 text-slate-700"
                 )}
               >
                 {imageUploadState === "error"
                   ? t("editor.uploadState.fileFailed")
                   : imageUploadState === "compressing"
                     ? t("editor.uploadState.imageCompressing")
-                    : t("editor.uploadState.fileUploading")}
+                    : imageUploadState === "uploading"
+                      ? uploadProgressText ?? t("editor.uploadState.fileUploading")
+                      : uploadConfirmedLabel}
               </span>
             )}
             <IconTooltip label={saveStatusReason ? `${saveStatusLabel}. ${saveStatusReason}` : saveStatusLabel}>
@@ -4395,6 +4256,15 @@ const RichEditorPane = ({
             </div>
             <MemoEditorToolbarDivider className="mx-0.5 hidden h-4 sm:block" />
             <div className="flex items-center gap-0.5">
+            {showCompactDocumentOutline && memo && hydratedEditorMemoId === memo.id && (
+              <EditorOutlineDrawer
+                key={`drawer-${memo.id}`}
+                memoId={memo.id}
+                editingMemoIdRef={editingMemoIdRef}
+                editor={editor}
+                scrollContainer={editorScrollContainer}
+              />
+            )}
             {!readOnly && !useMarkdownSourceEditor && !useMobilePlainTextEditor && (
               <DropdownMenu>
                 <IconTooltip label={t("editor.readingStyle")}>
@@ -4479,6 +4349,12 @@ const RichEditorPane = ({
               desktopFocusMode={desktopFocusMode}
               onToggleDesktopFocusMode={onToggleDesktopFocusMode}
             />
+            {desktopFocusMode && onChangeDesktopFocusWidth && (
+              <MemoEditorFocusWidthMenu
+                value={desktopFocusWidth}
+                onChange={onChangeDesktopFocusWidth}
+              />
+            )}
             {!readOnly && editorColumnWidth >= 960 && (!mobileEditingActive || isMemoShared) && (
               <IconTooltip label={t(isLocalMemoId(memo.id) ? "sharing.afterSync" : isMemoShared ? "sharing.manage" : "sharing.action")}>
                 <Button
@@ -4543,6 +4419,45 @@ const RichEditorPane = ({
                 <Type className="h-4 w-4" />
               </Button>
             )}
+            {!readOnly && primaryConnectorLink ? (
+              <IconTooltip
+                side="bottom"
+                label={connectorButtonTooltip}
+              >
+                <Button
+                  type="button"
+                  size={memoConnectorLinks.length > 1 ? "sm" : "icon"}
+                  variant="ghost"
+                  className={cn(
+                    "relative h-8 text-slate-600 hover:text-slate-950",
+                    memoConnectorLinks.length > 1 ? "gap-1 px-1.5" : "w-8",
+                    connectorHasConflict && "bg-rose-50/80 text-rose-700 hover:bg-rose-100 hover:text-rose-800",
+                  )}
+                  aria-label={connectorButtonTooltip}
+                  onClick={() => setConnectorPushOpen(true)}
+                >
+                  <span className="relative inline-flex shrink-0 items-center justify-center">
+                    <ConnectorProviderIcon providerId={primaryConnectorLink.providerId} className="size-4" />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-card",
+                        connectorHasConflict
+                          ? "bg-rose-500"
+                          : connectorHasLocalChanges
+                            ? "bg-amber-500"
+                            : "bg-emerald-500",
+                      )}
+                    />
+                  </span>
+                  {memoConnectorLinks.length > 1 ? (
+                    <span className="rounded bg-slate-200/80 px-1 text-[10px] font-semibold text-slate-700">
+                      +{memoConnectorLinks.length - 1}
+                    </span>
+                  ) : null}
+                </Button>
+              </IconTooltip>
+            ) : null}
             <MemoEditorHeaderActions
               moreButtonClassName={cn(!mobileEditingActive && !readOnly && "hidden sm:inline-flex")}
               moreMenuClassName="w-56 rounded-md"
@@ -4598,23 +4513,37 @@ const RichEditorPane = ({
                   <Copy className="h-4 w-4 text-slate-500" />
                   {t(isLocalMemoId(memo.id) ? "editor.copyNoteIdAfterSync" : "editor.copyNoteId")}
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
-                  onClick={openNoteReplace}
-                  disabled={effectiveReadOnly}
-                >
-                  <ReplaceAll className="h-4 w-4 text-slate-500" />
-                  {t("editor.replaceCurrentMemo")}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
-                  onClick={() => {
-                    setHistoryOpen(true);
-                  }}
-                >
-                  <History className="h-4 w-4 text-slate-500" />
-                  {t("editor.versionHistory")}
-                </DropdownMenuItem>
+                {!readOnly && (
+                  <>
+                    <DropdownMenuItem
+                      className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                      onClick={openNoteReplace}
+                      disabled={effectiveReadOnly}
+                    >
+                      <ReplaceAll className="h-4 w-4 text-slate-500" />
+                      {t("editor.replaceCurrentMemo")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                      onClick={() => {
+                        setHistoryOpen(true);
+                      }}
+                    >
+                      <History className="h-4 w-4 text-slate-500" />
+                      {t("editor.versionHistory")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {!readOnly && (
+                  <DropdownMenuItem
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
+                    disabled={isLocalMemoId(memo.id)}
+                    onClick={() => setConnectorPushOpen(true)}
+                  >
+                    <Plug className="h-4 w-4 text-slate-500" />
+                    {t("connectors.pushMenuAction")}
+                  </DropdownMenuItem>
+                )}
                 {!readOnly && (
                   <DropdownMenuItem
                     className={cn(
@@ -4684,7 +4613,7 @@ const RichEditorPane = ({
                   <ImageIcon className="h-4 w-4 text-slate-500" />
                   {t("editor.imageShare.action")}
                 </DropdownMenuItem>
-                {readOnly ? (
+                {isTrashReadOnly ? (
                   <>
                     <DropdownMenuItem
                       className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
@@ -4702,7 +4631,7 @@ const RichEditorPane = ({
                       {t("editor.deleteForever")}
                     </DropdownMenuItem>
                   </>
-                ) : (
+                ) : !readOnly ? (
                   <>
                     <DropdownMenuItem
                       className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer outline-none"
@@ -4722,7 +4651,7 @@ const RichEditorPane = ({
                       {t("editor.deleteMemo")}
                     </DropdownMenuItem>
                   </>
-                )}
+                ) : null}
                 </>
               )}
             />
@@ -4730,21 +4659,40 @@ const RichEditorPane = ({
           </div>
         </div>
 
+        {sharedOwnerLabel && !isTrashReadOnly ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-1.5 text-xs text-slate-600">
+            <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">
+              {t("sharing.internalReadOnlyBadge")}
+            </span>
+            <span className="font-medium text-slate-800">
+              {t("sharing.sharedWithMeOwner", { owner: sharedOwnerLabel })}
+            </span>
+            {sharedNotebookName ? (
+              <span className="text-slate-500">· {sharedNotebookName}</span>
+            ) : null}
+            <span className="text-slate-500">· {t("sharing.sharedWithMeReadOnlyHint")}</span>
+          </div>
+        ) : null}
         {noteSearchOpen ? (
-          <EditorNoteSearchBar
-            inputRef={noteSearchInputRef}
-            query={noteSearchQuery}
-            replacement={noteSearchReplacement}
-            replaceOpen={noteSearchReplaceOpen}
-            readOnly={effectiveReadOnly}
-            matchCount={noteSearchMatches.length}
-            matchLabel={noteSearchMatchLabel}
-            onQueryChange={setNoteSearchQuery}
-            onReplacementChange={setNoteSearchReplacement}
-            onMoveMatch={moveNoteSearchMatch}
-            onReplaceAll={replaceAllNoteSearchMatches}
-            onClose={closeNoteSearch}
-          />
+          <Suspense fallback={null}>
+            <EditorNoteSearchBar
+              inputRef={noteSearchInputRef}
+              query={noteSearchQuery}
+              replacement={noteSearchReplacement}
+              replaceOpen={noteSearchReplaceOpen}
+              readOnly={effectiveReadOnly}
+              regexEnabled={noteSearchRegexEnabled}
+              regexInvalid={noteSearchRegexInvalid}
+              matchCount={noteSearchMatches.length}
+              matchLabel={noteSearchMatchLabel}
+              onQueryChange={setNoteSearchQuery}
+              onReplacementChange={setNoteSearchReplacement}
+              onToggleRegex={toggleNoteSearchRegex}
+              onMoveMatch={moveNoteSearchMatch}
+              onReplaceAll={replaceAllNoteSearchMatches}
+              onClose={closeNoteSearch}
+            />
+          </Suspense>
         ) : null}
         {(!isMobileViewport || (mobileToolbarOpen && !useMobilePlainTextEditor)) && (
           <EditorToolbar
@@ -4759,8 +4707,13 @@ const RichEditorPane = ({
             onPickAttachment={() => fileInputRef.current?.click()}
             onPickExternalLink={openExternalLinkDialog}
             externalLinkActive={externalLinkActive}
-            onPickNoteLink={() => setNoteLinkPickerOpen(true)}
+            onPickNoteLink={() => {
+              setNoteLinkPickerError(null);
+              setNoteLinkValidatingMemoId(null);
+              setNoteLinkPickerOpen(true);
+            }}
             onPickMathFormula={() => openMathFormula()}
+            pluginTaskActions={pluginTaskActions}
           />
         )}
         {readingStyleSaveError === memo.id && (
@@ -4803,6 +4756,7 @@ const RichEditorPane = ({
         data-note-heading-style={noteProseStyle.headingStyle}
         data-note-quote-style={noteProseStyle.quoteStyle}
         data-note-emphasis-style={noteProseStyle.emphasisStyle}
+        data-code-collapse-style={noteProse.codeCollapseStyle}
         data-note-magazine-cover={showMagazineCover ? "true" : "false"}
         data-note-chapter-navigation={showChapterNavigation ? "true" : "false"}
         data-note-tags={JSON.stringify(parseTagsText(tagsText))}
@@ -4821,7 +4775,7 @@ const RichEditorPane = ({
             : useMarkdownSourceEditor
               // Source mode: fill the pane and scroll inside the textarea (not a 300px card).
               ? "flex flex-col overflow-hidden"
-              : "overflow-y-auto lg:[scrollbar-gutter:stable_both-edges]"
+              : "overscroll-y-contain overflow-y-auto lg:[scrollbar-gutter:stable_both-edges]"
         )}
       >
         {noteProse.customCss.trim() ? (
@@ -4841,12 +4795,14 @@ const RichEditorPane = ({
               : undefined
           }
           className={cn(
-            "flex gap-8 transition-all duration-200",
+            "flex gap-8 transition-[padding] duration-200",
             useMarkdownSourceEditor
               ? "h-full min-h-0 flex-1 items-stretch px-0 py-0"
               : cn("min-h-full items-start py-2", MEMO_EDITOR_READING_GUTTER_CLASS_NAME),
             desktopFocusMode
-              ? "mx-auto w-full max-w-[1400px] justify-center"
+              ? focusWidthLayout.constrainRow
+                ? "mx-auto w-full max-w-[1400px] justify-center"
+                : "mx-auto w-full justify-center"
               : isDesktopColumn
                 ? "w-full justify-center"
                 : "w-full"
@@ -4861,7 +4817,7 @@ const RichEditorPane = ({
               useMarkdownSourceEditor && "flex h-full min-h-0 flex-col",
               isDesktopColumn && "mx-auto",
             )}
-            style={isDesktopColumn ? { maxWidth: EDITOR_CONTENT_MAX_WIDTH } : undefined}
+            style={isDesktopColumn ? { maxWidth: desktopFocusMode ? focusContentMaxWidth : `var(--editor-content-max-width, ${EDITOR_CONTENT_MAX_WIDTH})` } : undefined}
           >
             {useMobilePlainTextEditor ? (
               <>
@@ -4919,6 +4875,7 @@ const RichEditorPane = ({
                     memoId={memo?.id ?? ""}
                     searchQuery={noteSearchHighlightQuery}
                     searchIndex={noteSearchHighlightIndex}
+                    searchRegex={noteSearchHighlightRegex}
                     value={markdownSource}
                     onChange={handleMarkdownSourceChange}
                     onPasteFiles={uploadMarkdownPasteFiles}
@@ -4984,7 +4941,9 @@ const RichEditorPane = ({
                 ) : null}
                 <EditorTableContextMenu editor={editor} readOnly={effectiveReadOnly}>
                   <AttachmentTranscriptContext.Provider value={attachmentTranscriptContext}>
-                    <EditorContent editor={editor} />
+                    <CodeCollapseMinLinesContext.Provider value={noteProse.codeCollapseMinLines}>
+                      <EditorContent editor={editor} />
+                    </CodeCollapseMinLinesContext.Provider>
                   </AttachmentTranscriptContext.Provider>
                 </EditorTableContextMenu>
               </div>
@@ -5036,16 +4995,20 @@ const RichEditorPane = ({
         />
       )}
 
-      <ImageViewer
-        alt={imagePreview?.alt ?? ""}
-        closeLabel={t("editor.closeImagePreview")}
-        open={Boolean(imagePreview)}
-        src={imagePreview?.url ?? ""}
-        viewerLabel={t("editor.imageViewer")}
-        zoomInLabel={t("editor.imageZoomIn")}
-        zoomOutLabel={t("editor.imageZoomOut")}
-        onClose={() => setImagePreview(null)}
-      />
+      {imagePreview ? (
+        <Suspense fallback={null}>
+          <ImageViewer
+            alt={imagePreview.alt}
+            closeLabel={t("editor.closeImagePreview")}
+            open
+            src={imagePreview.url}
+            viewerLabel={t("editor.imageViewer")}
+            zoomInLabel={t("editor.imageZoomIn")}
+            zoomOutLabel={t("editor.imageZoomOut")}
+            onClose={() => setImagePreview(null)}
+          />
+        </Suspense>
+      ) : null}
 
       {resourceMenuTarget && (
         <ResourceActionMenu
@@ -5081,17 +5044,21 @@ const RichEditorPane = ({
         />
       )}
 
-      <EditorResourceDialogs
-        dialog={resourceDialog}
-        labels={resourceDialogLabels}
-        filename={resourceFilename}
-        pending={resourceActionPending}
-        error={resourceActionError}
-        onFilenameChange={setResourceFilename}
-        onClose={closeResourceDialog}
-        onRename={handleResourceRename}
-        onDelete={handleResourceDelete}
-      />
+      {resourceDialog && (
+        <Suspense fallback={null}>
+          <EditorResourceDialogs
+            dialog={resourceDialog}
+            labels={resourceDialogLabels}
+            filename={resourceFilename}
+            pending={resourceActionPending}
+            error={resourceActionError}
+            onFilenameChange={setResourceFilename}
+            onClose={closeResourceDialog}
+            onRename={handleResourceRename}
+            onDelete={handleResourceDelete}
+          />
+        </Suspense>
+      )}
 
       {memoIdCopyNotice && (
         <ClipboardCopyNotice status={memoIdCopyNotice.status}>
@@ -5105,7 +5072,11 @@ const RichEditorPane = ({
         </ClipboardCopyNotice>
       )}
 
-      {wechatCopyState === "copying" && <WeChatCopyProgress />}
+      {wechatCopyState === "copying" && (
+        <Suspense fallback={null}>
+          <WeChatCopyProgress />
+        </Suspense>
+      )}
 
       {(wechatCopyState === "copied" || wechatCopyState === "error") && (
         <ClipboardCopyNotice status={wechatCopyState === "copied" ? "copied" : "error"}>
@@ -5133,6 +5104,14 @@ const RichEditorPane = ({
                 : AI_ASSISTANT_LAUNCHER_POSITION,
             )}
             aria-label={t("aiAssistant.open")}
+            onWheel={(event) => {
+              const scroller = editorScrollContainerRef.current;
+              if (!scroller) return;
+              const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, scroller.clientHeight);
+              const deltaX = normalizeWheelDelta(event.deltaX, event.deltaMode, scroller.clientWidth);
+              if (deltaY !== 0) scroller.scrollTop += deltaY;
+              if (deltaX !== 0) scroller.scrollLeft += deltaX;
+            }}
             onClick={openAiAssistant}
           >
             <Sparkles className="size-5" strokeWidth={1.75} />
@@ -5187,6 +5166,21 @@ const RichEditorPane = ({
       {shareOpen && (
         <Suspense fallback={<DeferredToolLoading />}>
           <ShareMemoDialog memoId={memo.id} open={shareOpen} onOpenChange={setShareOpen} />
+        </Suspense>
+      )}
+      {connectorPushOpen && (
+        <Suspense fallback={<DeferredToolLoading />}>
+          <ConnectorPushDialog
+            open={connectorPushOpen}
+            onOpenChange={setConnectorPushOpen}
+            memoId={memo.id}
+            title={title || memo.title || "Untitled"}
+            markdown={memo.contentMarkdown}
+            tags={memo.tags}
+            onMemoUpdated={() => {
+              void onRestored(memo.id);
+            }}
+          />
         </Suspense>
       )}
 
