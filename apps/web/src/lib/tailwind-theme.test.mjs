@@ -1,15 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { readGlobalsCss } from "../styles/read-globals-css.mjs";
 import { MOBILE_UI_METRICS } from "../../../../packages/shared/src/mobile-ui.ts";
 
 describe("tailwind theme tokens", () => {
   test("web uses Tailwind 4 CSS tokens backed by the existing runtime palette", () => {
     const vite = readFileSync(new URL("../../vite.config.ts", import.meta.url), "utf8");
-    const css = readFileSync(new URL("../styles/globals.css", import.meta.url), "utf8");
+    const css = readGlobalsCss();
 
     expect(vite).toContain('import tailwindcss from "@tailwindcss/vite"');
     expect(css).toContain('@import "tailwindcss"');
     expect(css).toContain('@custom-variant dark (&:where(.dark, .dark *))');
+    expect(css).toContain("--color-slate-200: rgb(var(--slate-200-rgb) / 1)");
     expect(css).toContain("--color-slate-950: rgb(var(--slate-950-rgb) / 1)");
     expect(css).toContain("--color-emerald-500: rgb(var(--brand-green-500-rgb) / 1)");
     expect(css).toContain("--color-amber-50: rgb(var(--amber-50-rgb) / 1)");
@@ -23,11 +25,10 @@ describe("tailwind theme tokens", () => {
     expect(css).toContain("--blur-sm: 4px");
     expect(css).toContain(".focus-visible\\:outline-none:focus-visible");
     expect(css).toContain(".edgeever-reveal-on-touch");
-    expect(css).toContain(".divide-slate-200 > :not(:last-child)");
   });
 
   test("mobile CSS tokens match the shared layout metrics", () => {
-    const css = readFileSync(new URL("../styles/globals.css", import.meta.url), "utf8");
+    const css = readGlobalsCss();
     expect(css).toContain(`--spacing-mobile-bottom-nav: ${MOBILE_UI_METRICS.bottomNavigationHeight}px`);
     expect(css).toContain(`--spacing-mobile-control: ${MOBILE_UI_METRICS.compactControlHeight}px`);
     expect(css).toContain(`--spacing-mobile-fab: ${MOBILE_UI_METRICS.floatingCreateButtonSize}px`);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_MEMO_TITLE, parseDiagramDocument, type MemoDetail, type Notebook, type TiptapDoc } from "@edgeever/shared";
+import { DEFAULT_MEMO_TITLE, parseDiagramDocument, type MemoDetail, type Notebook, type TiptapDoc } from "@edgeever/shared/mobile-native";
 import {
   NOTE_IMAGE_THEMES,
   NOTE_IMAGE_THEME_OPTIONS,
@@ -17,7 +17,7 @@ import { Image as RNImage, KeyboardAvoidingView, Platform, ScrollView, StyleShee
 import { Modal } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { SvgXml } from "react-native-svg";
-import { ActivityIndicator, ChevronDown, ChevronLeft, ChevronUp, Copy, Download, History, MoreHorizontal, Pencil, RotateCcw, Search, Share2, Sparkles, Tag, Trash2, X } from "../components/icons";
+import { ActivityIndicator, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Copy, Download, History, ListTree, MoreHorizontal, Pencil, RotateCcw, Search, Share2, Sparkles, Tag, Trash2, X } from "../components/icons";
 import { Alert, Pressable, Text, TextInput } from "../components/LocalizedText";
 import LocalTiptapEditor, { type LocalTiptapEditorRef } from "../components/LocalTiptapEditor";
 import { MobileAiAssistantModal } from "../components/MobileAiAssistantModal";
@@ -31,6 +31,14 @@ import { extractImagesFromTiptapDoc, type ImageSize, type PreviewImageItem } fro
 import { encodeMobileNoteImageFileUri } from "../lib/mobile-note-image-export";
 import { SAFE_DOM_WEBVIEW_PROPS } from "../lib/mobile-dom";
 import { getNextMobileNoteSearchIndex } from "../lib/mobile-note-search";
+import {
+  buildMobileOutlineTree,
+  collectOutlineParentPositions,
+  flattenVisibleOutlineTree,
+  parseMobileOutlinePayload,
+  stripMobileOutlineLeadingEmoji,
+  type MobileOutlineItem,
+} from "../lib/mobile-outline";
 import { hasMobilePoster, hasMobileInfographic, hasMobileStructuredTable, hasMobileVisualDiagram, resolveMobileMemoViewerContent } from "../lib/mobile-diagram";
 import { isMobileEncryptedNote } from "../lib/mobile-encrypted-note";
 import { MobileEncryptedNotePane } from "./MobileEncryptedNotePane";
@@ -38,9 +46,11 @@ import { safeDomCall } from "../lib/safe-dom-call";
 import {
   getMobileImageTarget,
   openMobileResource,
+  openMobileResourceWithApp,
   parseMobileResourceTargetJson,
   saveMobileResourceAs,
   type MobileResourceTarget,
+  type MobileResourceTransferHooks,
 } from "../lib/mobile-attachments";
 import { localizeUntitledMemoTitle, useMobileLocale, getMobileCatalog, formatMobileCopy, type MobileLocale } from "../lib/mobile-locale";
 import {
@@ -458,12 +468,14 @@ export const MemoDetailModal = ({
   onShare,
   syncError,
   syncStatus,
+  tapBodyToEditEnabled = false,
   updateMutation,
   visible,
 }: {
   editingSession: {
     draft: MobileMemoDraft | null;
     initialFocus: "body" | "title";
+    initialBodyTargetJson?: string | null;
     memo: MemoDetail;
   } | null;
   imageCompressionEnabled: boolean;
@@ -484,7 +496,7 @@ export const MemoDetailModal = ({
   onCopyLocalDraft: (memo: MemoDetail) => void;
   onDelete: (memo: MemoDetail) => void;
   onDeleteResource: (memo: MemoDetail, target: MobileResourceTarget) => Promise<void>;
-  onRichEdit: (memo: MemoDetail, initialFocus?: "body" | "title") => void;
+  onRichEdit: (memo: MemoDetail, initialFocus?: "body" | "title", initialBodyTargetJson?: string | null) => void;
   onOpenRevisions: (memo: MemoDetail) => void;
   onRenameResource: (memo: MemoDetail, target: MobileResourceTarget, filename: string) => Promise<void>;
   onResolveSyncConflict: (memo: MemoDetail) => void;
@@ -493,6 +505,7 @@ export const MemoDetailModal = ({
   onShare: (memo: MemoDetail) => void;
   syncError: string | null;
   syncStatus: MobileSyncQueueItem["status"] | null;
+  tapBodyToEditEnabled?: boolean;
   updateMutation: MobileMemoUpdateMutation;
   visible: boolean;
 }) => {
@@ -503,6 +516,10 @@ export const MemoDetailModal = ({
   const { resolvedLocale } = useMobileLocale();
   const safeAreaInsets = useSafeAreaInsets();
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlineItems, setOutlineItems] = useState<MobileOutlineItem[]>([]);
+  const [activeOutlinePos, setActiveOutlinePos] = useState<number | null>(null);
+  const [collapsedOutlinePositions, setCollapsedOutlinePositions] = useState<Set<number>>(() => new Set());
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -555,6 +572,44 @@ export const MemoDetailModal = ({
     viewerRef.current = null;
     setViewerReady(false);
   }, [domViewerRef]);
+  useEffect(() => {
+    setOutlineOpen(false);
+    setOutlineItems([]);
+    setActiveOutlinePos(null);
+    setCollapsedOutlinePositions(new Set());
+  }, [memo?.id, visible]);
+  const outlineTree = useMemo(() => buildMobileOutlineTree(outlineItems), [outlineItems]);
+  const outlineParentPositions = useMemo(() => collectOutlineParentPositions(outlineTree), [outlineTree]);
+  const visibleOutlineRows = useMemo(
+    () => flattenVisibleOutlineTree(outlineTree, collapsedOutlinePositions),
+    [outlineTree, collapsedOutlinePositions],
+  );
+  const handleOutlineChange = useCallback(async (payloadJson: string) => {
+    const { items, activePos } = parseMobileOutlinePayload(payloadJson);
+    setOutlineItems(items);
+    setActiveOutlinePos(activePos);
+    setCollapsedOutlinePositions((current) => {
+      if (current.size === 0) return current;
+      const valid = new Set(items.map((item) => item.pos));
+      const next = new Set([...current].filter((pos) => valid.has(pos)));
+      return next.size === current.size ? current : next;
+    });
+  }, []);
+  const toggleOutlineItem = useCallback((pos: number) => {
+    setCollapsedOutlinePositions((current) => {
+      const next = new Set(current);
+      if (next.has(pos)) next.delete(pos);
+      else next.add(pos);
+      return next;
+    });
+  }, []);
+  const jumpToOutlineHeading = useCallback((pos: number) => {
+    setOutlineOpen(false);
+    setActiveOutlinePos(pos);
+    requestAnimationFrame(() => {
+      safeDomCall(() => viewerRef.current?.scrollToHeading(pos));
+    });
+  }, []);
   const imageExportIntentRef = useRef<"preview" | "share">("share");
   const imageShareOpenedMemoRef = useRef<string | null>(null);
   const imageExportRequestRef = useRef<string | null>(null);
@@ -617,17 +672,14 @@ export const MemoDetailModal = ({
     updateMutation,
   });
 
-  const downloadResource = useCallback(async (target: MobileResourceTarget) => {
+  const downloadResource = useCallback(async (target: MobileResourceTarget, hooks?: MobileResourceTransferHooks) => {
     if (!client) throw new Error(getMobileCatalog(resolvedLocale).mobile.common.resourceUnavailable);
-    try {
-      await openMobileResource(client, target, { baseUrl, token: session?.token });
-    } catch (error) {
-      Alert.alert(
-        getMobileCatalog(resolvedLocale).mobile.memoDetail.openResourceFailed,
-        error instanceof Error ? error.message : getMobileCatalog(resolvedLocale).mobile.common.tryAgainLater
-      );
-      throw error;
-    }
+    await openMobileResource(client, target, { baseUrl, token: session?.token }, hooks);
+  }, [baseUrl, client, resolvedLocale, session?.token]);
+
+  const openResourceWithApp = useCallback(async (target: MobileResourceTarget, hooks?: MobileResourceTransferHooks) => {
+    if (!client) throw new Error(getMobileCatalog(resolvedLocale).mobile.common.resourceUnavailable);
+    await openMobileResourceWithApp(client, target, { baseUrl, token: session?.token }, hooks);
   }, [baseUrl, client, resolvedLocale, session?.token]);
   const handleViewerNotebookSelect = useCallback((nextNotebookId: string) => {
     setViewerNotebookPickerOpen(false);
@@ -657,9 +709,9 @@ export const MemoDetailModal = ({
     }
   };
 
-  const saveResourceAs = useCallback(async (target: MobileResourceTarget) => {
+  const saveResourceAs = useCallback(async (target: MobileResourceTarget, hooks?: MobileResourceTransferHooks) => {
     if (!client) throw new Error(getMobileCatalog(resolvedLocale).mobile.common.resourceUnavailable);
-    const result = await saveMobileResourceAs(client, target, { baseUrl, token: session?.token });
+    const result = await saveMobileResourceAs(client, target, { baseUrl, token: session?.token }, hooks);
     if (result.kind === "saf") {
       Alert.alert(
         getMobileCatalog(resolvedLocale).mobile.common.downloaded,
@@ -1270,6 +1322,17 @@ export const MemoDetailModal = ({
                 <Tag color={memo.tags.length > 0 ? "#16A06E" : "#475569"} size={20} />
               </Pressable>
             ) : null}
+            {memo && !memo.isDeleted && !isVisualDiagram && outlineItems.length > 0 ? (
+              <Pressable
+                accessibilityLabel={getMobileCatalog(resolvedLocale).editor.outline}
+                accessibilityRole="button"
+                hitSlop={6}
+                onPress={() => setOutlineOpen(true)}
+                style={styles.detailHeaderIconButton}
+              >
+                <ListTree color="#475569" size={20} />
+              </Pressable>
+            ) : null}
             {memo && !memo.isDeleted ? (
               <Pressable
                 accessibilityLabel="搜索当前笔记"
@@ -1538,6 +1601,7 @@ export const MemoDetailModal = ({
                 baseUrl={baseUrl}
                 content={viewerContent}
                 dom={noteBodyDom}
+                initialBodyTargetJson={isEditing ? (editingSession?.initialBodyTargetJson ?? undefined) : undefined}
                 locale={resolvedLocale}
                 mode={isEditing ? "editor" : "viewer"}
                 onAiCancel={isEditing ? editor.cancelSelectionAi : undefined}
@@ -1545,10 +1609,15 @@ export const MemoDetailModal = ({
                 onChange={isEditing ? editor.persistDraft : undefined}
                 onImagePreview={isEditing ? undefined : onImagePreview}
                 onSecretBlockPress={onSecretBlockPress}
-                onDoublePress={isEditing || locksRichTextEdit ? undefined : async () => {
+                onDoublePress={isEditing || locksRichTextEdit || memo.isDeleted ? undefined : async (targetJson) => {
                   beginEditorStartup();
-                  onRichEdit(memo, "body");
+                  onRichEdit(memo, "body", targetJson ?? null);
                 }}
+                onTapPress={isEditing || locksRichTextEdit || memo.isDeleted || !tapBodyToEditEnabled ? undefined : async (targetJson) => {
+                  beginEditorStartup();
+                  onRichEdit(memo, "body", targetJson ?? null);
+                }}
+                tapToEdit={Boolean(tapBodyToEditEnabled) && !isEditing && !locksRichTextEdit && !memo.isDeleted}
                 onImageExportEvent={handleImageExportEvent}
                 onLoadResource={isEditing ? editor.loadEditorResource : loadViewerResource}
                 onPickImage={isEditing ? editor.pickAndUploadImage : undefined}
@@ -1556,6 +1625,7 @@ export const MemoDetailModal = ({
                   viewerRef.current = domViewerRef.current;
                   setViewerReady(Boolean(viewerRef.current));
                 }}
+                onOutlineChange={isEditing || isVisualDiagram ? undefined : handleOutlineChange}
                 onReaderScroll={isEditing ? undefined : handleReaderScroll}
                 onResourcePress={isEditing ? editor.selectResource : onResourcePress}
                 onSearchResult={async (count, _index, resultQuery) => {
@@ -1665,6 +1735,108 @@ export const MemoDetailModal = ({
                     <DetailActionSheetItem danger disabled={isDeleting} icon={<Trash2 color="#b91c1c" size={18} />} label={isDeleting ? "删除中" : "彻底删除"} onPress={() => closeActionsAndRun(() => onDelete(memo))} />
                   </>
                 ) : null}
+              </Pressable>
+            </Pressable>
+          </Modal>
+        ) : null}
+        {memo && !isEditing && !isVisualDiagram && outlineItems.length > 0 ? (
+          <Modal animationType="fade" onRequestClose={() => setOutlineOpen(false)} transparent visible={outlineOpen}>
+            <Pressable onPress={() => setOutlineOpen(false)} style={styles.actionSheetBackdrop}>
+              <Pressable style={styles.actionSheet}>
+                <View style={styles.actionSheetHandle} />
+                <View style={styles.outlineSheetHeader}>
+                  <Text style={styles.actionSheetTitle}>{getMobileCatalog(resolvedLocale).editor.outline}</Text>
+                  {outlineParentPositions.length > 0 ? (
+                    <View style={styles.outlineSheetControls}>
+                      <Pressable
+                        accessibilityLabel={getMobileCatalog(resolvedLocale).editor.collapseAllOutline}
+                        accessibilityRole="button"
+                        disabled={outlineParentPositions.every((pos) => collapsedOutlinePositions.has(pos))}
+                        hitSlop={4}
+                        onPress={() => setCollapsedOutlinePositions(new Set(outlineParentPositions))}
+                        style={[
+                          styles.outlineSheetControlButton,
+                          outlineParentPositions.every((pos) => collapsedOutlinePositions.has(pos)) && styles.buttonDisabled,
+                        ]}
+                      >
+                        <ChevronsDownUp color="#475569" size={18} />
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={getMobileCatalog(resolvedLocale).editor.expandAllOutline}
+                        accessibilityRole="button"
+                        disabled={collapsedOutlinePositions.size === 0}
+                        hitSlop={4}
+                        onPress={() => setCollapsedOutlinePositions(new Set())}
+                        style={[
+                          styles.outlineSheetControlButton,
+                          collapsedOutlinePositions.size === 0 && styles.buttonDisabled,
+                        ]}
+                      >
+                        <ChevronsUpDown color="#475569" size={18} />
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </View>
+                <ScrollView
+                  contentContainerStyle={styles.outlineSheetList}
+                  showsVerticalScrollIndicator
+                  style={styles.outlineSheetScroll}
+                >
+                  {visibleOutlineRows.map((row) => {
+                    const isActive = activeOutlinePos === row.item.pos;
+                    const displayText = stripMobileOutlineLeadingEmoji(row.item.text);
+                    const toggleLabel = formatMobileCopy(
+                      row.collapsed
+                        ? getMobileCatalog(resolvedLocale).editor.expandOutlineHeading
+                        : getMobileCatalog(resolvedLocale).editor.collapseOutlineHeading,
+                      { name: row.item.text },
+                    );
+                    return (
+                      <View
+                        key={row.item.pos}
+                        style={[
+                          styles.outlineSheetRow,
+                          isActive && styles.outlineSheetRowActive,
+                          { paddingLeft: 4 + row.depth * 14 },
+                        ]}
+                      >
+                        {row.hasChildren ? (
+                          <Pressable
+                            accessibilityLabel={toggleLabel}
+                            accessibilityRole="button"
+                            hitSlop={4}
+                            onPress={() => toggleOutlineItem(row.item.pos)}
+                            style={styles.outlineSheetToggleButton}
+                          >
+                            {row.collapsed ? (
+                              <ChevronRight color="#64748b" size={16} />
+                            ) : (
+                              <ChevronDown color="#64748b" size={16} />
+                            )}
+                          </Pressable>
+                        ) : (
+                          <View style={styles.outlineSheetToggleSpacer} />
+                        )}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isActive }}
+                          onPress={() => jumpToOutlineHeading(row.item.pos)}
+                          style={styles.outlineSheetItemButton}
+                        >
+                          <Text
+                            numberOfLines={2}
+                            style={[
+                              styles.outlineSheetItemText,
+                              isActive && styles.outlineSheetItemTextActive,
+                            ]}
+                          >
+                            {displayText}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </ScrollView>
               </Pressable>
             </Pressable>
           </Modal>
@@ -1996,6 +2168,7 @@ export const MemoDetailModal = ({
             await onDeleteResource(memo, target);
           }}
           onDownload={isEditing ? editor.downloadResource : downloadResource}
+          onOpenWith={isEditing ? editor.openResourceWithApp : openResourceWithApp}
           onRename={async (target, filename) => {
             if (isEditing) {
               await editor.renameResource(target, filename);

@@ -17,7 +17,13 @@ enum MemoEditMode: Equatable {
 
 enum MemoEditInitialFocus: Hashable {
     case body
+    case bodyAt(TipTapBodyFocusTarget)
     case title
+
+    var bodyFocusTarget: TipTapBodyFocusTarget? {
+        if case let .bodyAt(target) = self { return target }
+        return nil
+    }
 }
 
 /// Android CreateMemoModal / rich-edit shell parity (createMemo* tokens).
@@ -311,7 +317,7 @@ struct MemoEditView: View {
                     focusTitleOnce()
                 } else {
                     // One open-edit focus only (SharedTipTapRuntime also focuses once per document).
-                    SharedTipTapRuntime.editor.focusEnd()
+                    SharedTipTapRuntime.editor.focusBody()
                 }
             }
             await importInitialSharedImagesIfNeeded()
@@ -565,6 +571,8 @@ struct MemoEditView: View {
                         locale: env.preferences.apiLocale,
                         theme: colorScheme == .dark ? "dark" : "light",
                         placeholder: env.preferences.t("开始输入…", en: "Start writing…", pl: "Zacznij pisać…"),
+                        shouldAutoFocusBody: initialFocus != .title,
+                        bodyFocusTarget: initialFocus.bodyFocusTarget,
                         onChange: { md, json in
                             guard contentHydrated, !suppressPersistence else { return }
                             // Accept the JSON and Markdown emitted by the same TipTap transaction.
@@ -1264,7 +1272,7 @@ struct MemoEditView: View {
             let compress = env.preferences.useCompression
                 && TipTapResourceLoader.sniffImageMime(data) != "image/svg+xml"
             let prepared = compress
-                ? ImageCompressor.compressIfNeeded(data) // Android parity: WebP @ 0.82, max edge 2560
+                ? ImageCompressor.compressIfNeeded(data, preferredName: filename)
                 : Self.preparedUpload(from: data, preferredName: filename)
             NSLog(
                 "MemoEditView insertImageData: start=%d → prepared=%d mime=%@ file=%@ compress=%d",

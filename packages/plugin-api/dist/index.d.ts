@@ -89,7 +89,7 @@ export type PluginApiErrorCode = (typeof PLUGIN_API_ERROR_CODES)[number];
 export interface PluginApiError extends Error {
     code: PluginApiErrorCode;
 }
-export declare const THEME_TOKEN_NAMES: readonly ["color.background", "color.surface", "color.surfaceMuted", "color.text", "color.textMuted", "color.border", "color.accent", "color.accentForeground", "color.success", "color.warning", "color.danger", "font.body", "font.mono", "font.size", "lineHeight.body", "radius.medium", "density.scale", "editor.contentWidth"];
+export declare const THEME_TOKEN_NAMES: readonly ["color.background", "color.surface", "color.surfaceMuted", "color.sidebar", "color.memoList", "color.editorBackground", "color.selection", "color.hover", "color.text", "color.textMuted", "color.border", "color.accent", "color.accentForeground", "color.success", "color.warning", "color.danger", "color.link", "color.codeBlockBackground", "color.codeBlockText", "color.codeBlockBorder", "color.inlineCodeBackground", "color.inlineCodeText", "color.blockquoteBackground", "color.blockquoteText", "font.body", "font.mono", "font.size", "lineHeight.body", "radius.medium", "density.scale", "editor.contentWidth", "editor.codeBlockHighlight"];
 export type ThemeTokenName = (typeof THEME_TOKEN_NAMES)[number];
 export type ThemeTokens = Partial<Record<ThemeTokenName, string>>;
 export interface ThemeManifest {
@@ -102,9 +102,35 @@ export interface ThemeManifest {
     /** Localized marketplace and manager copy keyed by a BCP 47 language tag. */
     locales?: ExtensionLocales;
     author?: string;
+    platforms?: ExtensionPlatform[];
     modes: Array<"light" | "dark">;
-    light: ThemeTokens;
+    /** Optional tokens shared across supported modes. Mode-specific tokens override common values. */
+    common?: ThemeTokens;
+    light?: ThemeTokens;
     dark?: ThemeTokens;
+}
+export interface PluginThemeState {
+    appearance: "light" | "dark";
+    activeThemeId: string | null;
+    /** False when the active theme does not declare support for the current appearance mode. */
+    applied: boolean;
+    tokens: ThemeTokens;
+}
+export interface ThemeContrastWarning {
+    pair: "text-on-background" | "text-on-surface" | "textMuted-on-surface" | "accentForeground-on-accent" | "codeBlockText-on-codeBlockBackground" | "inlineCodeText-on-inlineCodeBackground" | "blockquoteText-on-blockquoteBackground" | "link-on-editorBackground";
+    foregroundToken: ThemeTokenName;
+    backgroundToken: ThemeTokenName;
+    ratio: number;
+    minimum: number;
+}
+export interface ParseExtensionManifestOptions {
+    /**
+     * When true, unknown theme token keys throw an error (useful for marketplace submission checks).
+     * Defaults to false so clients gracefully ignore newer optional theme tokens.
+     */
+    strictThemeTokens?: boolean;
+    /** Optional callback receiving non-fatal normalization warnings (e.g. ignored unknown tokens). */
+    onWarning?: (warning: string) => void;
 }
 export type ExtensionManifest = PluginManifest | ThemeManifest;
 export declare const MARKETPLACE_REGISTRY_VERSION: "1";
@@ -199,6 +225,8 @@ export interface PluginNoteQuery {
     notebookId?: string;
     text?: string;
     tags?: string[];
+    /** When true, only return notes that contain Markdown task list items. */
+    hasTaskItems?: boolean;
     sort?: "updated-desc" | "updated-asc" | "created-desc" | "created-asc" | "title-asc" | "title-desc";
     limit?: number;
     offset?: number;
@@ -274,6 +302,10 @@ export type PluginEventMap = {
     };
     "note.created": {
         note: PluginNote;
+        origin?: {
+            kind: "template";
+            templateId: string;
+        };
     };
     "note.updated": {
         note: PluginNote;
@@ -309,6 +341,7 @@ export type PluginEventMap = {
         bootstrapped: boolean;
         changed: number;
     };
+    "theme.changed": PluginThemeState;
 };
 export interface PluginCommand {
     id: string;
@@ -470,6 +503,67 @@ export interface PluginPanel {
     presentation?: PluginPanelPresentation;
     mount(container: HTMLElement, context: PluginPanelMountContext): void | (() => void) | Promise<void | (() => void)>;
     beforeClose?(): PluginPanelCloseDecision | Promise<PluginPanelCloseDecision>;
+}
+export declare const PLUGIN_SIDEBAR_ICONS: readonly ["list-todo", "calendar", "bell", "inbox", "sparkles", "bookmark", "compass", "puzzle", "rss", "network"];
+export type PluginSidebarIcon = (typeof PLUGIN_SIDEBAR_ICONS)[number];
+export type PluginSidebarBadgeTone = "default" | "danger";
+export interface PluginSidebarItemInput {
+    id: string;
+    label: string;
+    icon?: PluginSidebarIcon;
+    badge?: number | null;
+    badgeTone?: PluginSidebarBadgeTone;
+    onClick: () => void | Promise<void>;
+}
+export interface PluginSidebarItemUpdate {
+    label?: string;
+    icon?: PluginSidebarIcon;
+    badge?: number | null;
+    badgeTone?: PluginSidebarBadgeTone;
+}
+export interface PluginSidebarItemHandle {
+    update(patch: PluginSidebarItemUpdate): void;
+    dispose(): void;
+}
+export type PluginNotificationPermission = "granted" | "denied" | "default" | "unsupported";
+export interface PluginNotificationAction {
+    id: string;
+    label: string;
+    variant?: PluginPanelActionVariant;
+}
+export interface PluginNotificationInput {
+    title: string;
+    body: string;
+    noteId?: string;
+    subtitle?: string;
+    actions?: PluginNotificationAction[];
+    onClick?: () => void | Promise<void>;
+    onAction?: (actionId: string) => void | Promise<void>;
+}
+export interface PluginNotificationResult {
+    systemShown: boolean;
+    bannerShown: boolean;
+}
+export declare const PLUGIN_EDITOR_ACTION_ICONS: readonly ["calendar-clock", "list-todo", "bell", "sparkles", "puzzle"];
+export type PluginEditorActionIcon = (typeof PLUGIN_EDITOR_ACTION_ICONS)[number];
+export type PluginEditorActionScope = "task-item";
+export interface PluginEditorAction {
+    id: string;
+    title: string;
+    icon?: PluginEditorActionIcon;
+    scope: PluginEditorActionScope;
+    run: () => void | Promise<void>;
+}
+export interface PluginInlineFieldClickInfo {
+    key: string;
+    value: string;
+    noteId: string | null;
+}
+export interface PluginInlineFieldAction {
+    id: string;
+    /** Inline field keys handled by this plugin (case-insensitive, e.g. ["due", "remind"]). */
+    keys: string[];
+    onClick: (info: PluginInlineFieldClickInfo) => void | Promise<void>;
 }
 export interface PluginContext {
     pluginId: string;
@@ -665,6 +759,8 @@ export interface PluginContext {
         embeds: {
             register(renderer: PluginEmbedRenderer): () => void;
         };
+        registerAction(action: PluginEditorAction): () => void;
+        registerInlineFieldAction(action: PluginInlineFieldAction): () => void;
         replaceSelection(contentMarkdown: string): Promise<void>;
         insertAtCursor(contentMarkdown: string): Promise<void>;
     };
@@ -693,6 +789,17 @@ export interface PluginContext {
     ui: {
         showNotice(message: string): void;
         openNote(noteId: string, options?: PluginOpenNoteOptions): Promise<void>;
+        sidebar: {
+            registerItem(item: PluginSidebarItemInput): PluginSidebarItemHandle;
+        };
+        notifications: {
+            permission(): Promise<PluginNotificationPermission>;
+            requestPermission(): Promise<PluginNotificationPermission>;
+            send(input: PluginNotificationInput): Promise<PluginNotificationResult>;
+        };
+        theme: {
+            get(): PluginThemeState;
+        };
         panels: {
             register(panel: PluginPanel): () => void;
             open(panelId: string, options?: PluginPanelOpenOptions): Promise<void>;
@@ -707,7 +814,9 @@ export declare const definePlugin: <T extends EdgeEverPlugin>(plugin: T) => T;
 export declare const defineTheme: <T extends ThemeManifest>(theme: T) => T;
 /** Strips unknown fields and clamps sizes so host chrome rendering stays bounded. */
 export declare const normalizePluginPanelChrome: (value: PluginPanelChrome | null | undefined) => PluginPanelChrome;
-export declare const parseExtensionManifest: (value: unknown) => ExtensionManifest;
+export declare const resolveThemeTokens: (theme: Pick<ThemeManifest, "modes" | "common" | "light" | "dark">, appearance: "light" | "dark") => ThemeTokens | null;
+export declare const getThemeContrastWarnings: (tokens: ThemeTokens) => ThemeContrastWarning[];
+export declare const parseExtensionManifest: (value: unknown, options?: ParseExtensionManifestOptions) => ExtensionManifest;
 export declare const isReservedMarketplacePluginId: (id: string) => boolean;
 export declare const parseMarketplaceRegistry: (value: unknown) => MarketplaceRegistry;
 /**

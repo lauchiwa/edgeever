@@ -2,6 +2,7 @@ import { isValidMemoShareSlug, PUBLISHED_NOTE_BODY_FONTS } from "./sharing";
 import { z } from "zod";
 import {
   MAX_NOTE_PROSE_CSS_BYTES,
+  NOTE_PROSE_CODE_COLLAPSE_STYLES,
   NOTE_PROSE_PALETTE_CHOICES,
 } from "./note-prose";
 import {
@@ -37,6 +38,7 @@ export const NotebookUpdateSchema = z.object({
   isBold: z.boolean().optional(),
   iconInverted: z.boolean().optional(),
   rowInverted: z.boolean().optional(),
+  hiddenFromAllNotes: z.boolean().optional(),
 });
 
 export const MemoCreateSchema = z.object({
@@ -604,6 +606,16 @@ export const MemoShareUpdateSchema = z.object({
 });
 export const NotebookShareUpdateSchema = SharePasswordUpdateSchema;
 
+export const InternalSharePermissionSchema = z.literal("read");
+
+export const InternalShareCreateSchema = z.object({
+  userId: z.string().trim().min(1).max(128).optional(),
+  username: z.string().trim().min(1).max(128).optional(),
+  permission: InternalSharePermissionSchema.optional().default("read"),
+}).refine((input) => Boolean(input.userId || input.username), {
+  message: "Either userId or username is required.",
+});
+
 export const NoteBodyFontUpdateSchema = z.object({
   bodyFont: z.enum(PUBLISHED_NOTE_BODY_FONTS).nullable(),
 });
@@ -630,6 +642,8 @@ export const NoteProseUpdateSchema = z.object({
     light: noteProseCustomColorSetSchema,
     dark: noteProseCustomColorSetSchema,
   }).nullable().optional(),
+  codeCollapseStyle: z.enum(NOTE_PROSE_CODE_COLLAPSE_STYLES).nullable().optional(),
+  codeCollapseMinLines: z.union([z.literal(0), z.literal(4), z.literal(8), z.literal(12)]).nullable().optional(),
 }).refine((input) => Object.values(input).some((value) => value !== undefined), {
   message: "At least one field is required.",
 });
@@ -730,6 +744,7 @@ export type AiTagSuggestionsRequestInput = z.infer<typeof AiTagSuggestionsReques
 export type AiPromptTemplateCreateInput = z.input<typeof AiPromptTemplateCreateSchema>;
 export type AiPromptTemplateUpdateInput = z.infer<typeof AiPromptTemplateUpdateSchema>;
 export type MemoShareUpdateInput = z.infer<typeof MemoShareUpdateSchema>;
+export type InternalShareCreateInput = z.input<typeof InternalShareCreateSchema>;
 export type PublicShareUnlockInput = z.infer<typeof PublicShareUnlockSchema>;
 export type TableFormUpdateInput = z.infer<typeof TableFormUpdateSchema>;
 export type PublicTableFormSubmissionInput = z.infer<typeof PublicTableFormSubmissionSchema>;

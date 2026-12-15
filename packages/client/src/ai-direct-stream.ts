@@ -2,8 +2,8 @@ import type { AiAttachmentInput, AiDirectTarget, AiPreparedGeneration, AiStreamE
 import {
   buildAiDirectProviderRequest,
   createAiGenerationStreamNormalizer,
+  describeAiProviderHttpFailure,
   extractAiDirectStreamDelta,
-  redactAiProviderError,
 } from "@edgeever/shared/ai-generation";
 import { isAiTruncatedFinishReason, parseAiOutputLimitFromError } from "@edgeever/shared/ai-model-capabilities";
 import type { AiGenerationSegment } from "@edgeever/shared/ai-generation-segments";
@@ -44,7 +44,7 @@ export const streamDirectAiGeneration = async (
       await Promise.resolve(options.onOutputLimit?.(acceptedLimit)).catch(() => undefined);
       return streamDirectAiGeneration({ ...prepared, maxOutputTokens: acceptedLimit }, attachments, { ...options, retried: true });
     }
-    const message = redactAiProviderError(raw || `The AI provider responded with HTTP ${response.status}.`);
+    const message = describeAiProviderHttpFailure(response.status, raw);
     options.onEvent({ type: "error", code: "ai_generation_failed", message });
     return;
   }
@@ -103,8 +103,10 @@ export const streamDirectAiGeneration = async (
 };
 
 export const isAiCorsFailure = (error: unknown) => {
-  if (error instanceof TypeError) return true;
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof TypeError) {
+    return /fetch|network|cors|load failed|unable to connect|cross-origin|origin .* not allowed/i.test(message);
+  }
   return /failed to fetch|networkerror|cors/i.test(message);
 };
 

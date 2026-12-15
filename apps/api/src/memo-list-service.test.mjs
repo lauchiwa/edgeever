@@ -166,7 +166,7 @@ describe("memo list service", () => {
     }
   });
 
-  test("combines FTS and escaped LIKE search for normal text", async () => {
+  test("combines FTS and bounded unsegmented LIKE fallback for normal text", async () => {
     const database = createDatabase();
     await listMemos(database, {
       workspaceId: "ws_1",
@@ -175,6 +175,7 @@ describe("memo list service", () => {
 
     expect(toFtsQuery("hello 100%")).toBe('"hello" "100"');
     expect(database.calls[0].sql).toContain("memos_fts MATCH ?");
+    expect(database.calls[0].sql).toContain("WHERE s.segmented_version = 0");
     expect(database.calls[0].parameters.slice(0, 4)).toEqual([
       '"hello" "100"',
       "%hello 100\\%%",
@@ -228,5 +229,13 @@ describe("memo list service", () => {
       cursor: createdCursor,
     });
     expect(database.calls[6].sql).toContain("m.created_at > ? OR (m.created_at = ? AND m.id > ?)");
+  });
+
+  test("maps connector_providers_json to connectorProviders only when linked", () => {
+    expect(mapMemoSummary(memoRow("m_plain")).connectorProviders).toBeUndefined();
+    expect(mapMemoSummary(memoRow("m_empty", { connector_providers_json: "[]" })).connectorProviders).toBeUndefined();
+    expect(mapMemoSummary(memoRow("m_linked", {
+      connector_providers_json: JSON.stringify(["feishu-docs", "notion"]),
+    })).connectorProviders).toEqual(["feishu-docs", "notion"]);
   });
 });

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { readGlobalsCss } from "./read-globals-css.mjs";
 
-const globals = readFileSync(new URL("./globals.css", import.meta.url), "utf8");
+const globals = readGlobalsCss();
 const darkTheme = readFileSync(new URL("./code-highlight-dark.css", import.meta.url), "utf8");
 
 describe("rich-text code highlight themes", () => {
@@ -15,7 +16,7 @@ describe("rich-text code highlight themes", () => {
   });
 
   test("scopes GitHub Dark token colors to dark rich-text code blocks", () => {
-    expect(darkTheme).toContain(":root.dark .ProseMirror .edgeever-code-block .hljs");
+    expect(darkTheme).toContain(':root:is(.dark:not([data-edgeever-code-highlight]), [data-edgeever-code-highlight="dark"]) .ProseMirror .edgeever-code-block');
     expect(darkTheme).toContain("background: transparent;");
 
     for (const token of [
@@ -32,7 +33,22 @@ describe("rich-text code highlight themes", () => {
       "addition",
       "deletion",
     ]) {
-      expect(darkTheme).toContain(`.edgeever-code-block .hljs-${token}`);
+      expect(darkTheme).toContain(`.hljs-${token}`);
     }
+  });
+
+  test("adapts code copy buttons and read-only Markdown code blocks to theme code-block tokens", () => {
+    expect(globals).toContain(':root:is(.dark:not([data-edgeever-code-highlight]), [data-edgeever-code-highlight="dark"]) .ProseMirror .edgeever-code-copy-button');
+    expect(globals).toContain("border: 1px solid var(--edgeever-theme-code-block-border, #d9eadf);");
+    expect(globals).toContain("background-color: var(--edgeever-theme-code-block-background, #f7fbf8);");
+  });
+
+  test("defines shared code block header and peek/hidden collapse styles in light and dark mode", () => {
+    expect(globals).toContain(".ProseMirror :is(.edgeever-code-block, .edgeever-notebook-code) .edgeever-code-header");
+    expect(globals).toContain('[data-code-collapse-style="peek"] .ProseMirror .edgeever-code-block.is-collapsed .edgeever-code-source');
+    expect(globals).toContain('[data-code-collapse-style="hidden"] .ProseMirror .edgeever-code-block.is-collapsed .edgeever-code-source');
+    expect(globals).toContain('[data-code-collapse-style="peek"] .edgeever-notebook-code.is-collapsed pre');
+    expect(globals).toContain('[data-code-collapse-style="hidden"] .edgeever-notebook-code.is-collapsed pre');
+    expect(globals).toContain(':root.dark [data-code-collapse-style="peek"] .ProseMirror .edgeever-code-block.is-collapsed .edgeever-code-source::after');
   });
 });

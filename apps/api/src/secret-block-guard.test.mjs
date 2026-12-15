@@ -14,6 +14,7 @@ import {
   resolveMemoContentDoc,
 } from "@edgeever/shared";
 import { createMemoRecord, updateMemoRecord } from "./memo-service.ts";
+import { listConnectorBindingPushCandidates } from "./connector-service.ts";
 import { clientSupportsSecretBlocks, redactSecretBlockMemo, redactSecretBlocksDeep } from "./secret-block-guard.ts";
 
 class Statement {
@@ -76,6 +77,19 @@ const save = (ctx, id, doc, extra = {}) => updateMemoRecord(ctx.db, ctx.workspac
 }, actor, "owner");
 
 describe("secret block server guard", () => {
+  test("connector candidates omit encrypted notes and export only secret block labels", async () => {
+    const ctx = setup();
+    const memo = await createWithBlock(ctx);
+    const binding = { id: "binding", direction: "push", notebook_id: ctx.notebookId, config_json: '{"pushNewLocalMemos":true}' };
+    const candidates = () => listConnectorBindingPushCandidates(ctx.db, ctx.workspaceId, { id: "connector" }, binding, {});
+    const pushed = (await candidates()).find((item) => item.memoId === memo.id);
+    expect(pushed.markdown).toContain("Prod DB");
+    expect(pushed.markdown).not.toContain(envelope.ct);
+    ctx.sqlite.run("UPDATE memo_contents SET content_markdown = ? WHERE memo_id = ?", ["<!-- edgeever-encrypted-v1:sealed -->", memo.id]);
+    expect((await candidates()).map((item) => item.memoId)).not.toContain(memo.id);
+    ctx.sqlite.close();
+  });
+
   test("stores blocks as code fences and keeps ciphertext out of search text", async () => {
     const ctx = setup();
     const memo = await createWithBlock(ctx);

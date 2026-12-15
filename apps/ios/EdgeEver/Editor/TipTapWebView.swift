@@ -18,12 +18,17 @@ struct TipTapWebView: UIViewRepresentable {
     let locale: String
     let theme: String
     let placeholder: String
+    var tapToEdit: Bool = false
+    var shouldAutoFocusBody: Bool = true
+    var bodyFocusTarget: TipTapBodyFocusTarget? = nil
     let onChange: ((String, String) -> Void)?
     var onResourcePress: ((ResourceTarget) -> Void)? = nil
     var onImagePreview: ((_ source: String, _ alt: String) -> Void)? = nil
-    var onDoubleTap: (() -> Void)? = nil
+    var onDoubleTap: ((TipTapBodyFocusTarget?) -> Void)? = nil
+    var onTapToEdit: ((TipTapBodyFocusTarget?) -> Void)? = nil
     var onPickImage: (() -> Void)? = nil
     var onSearchResult: ((_ count: Int, _ index: Int) -> Void)? = nil
+    var onOutlineChange: ((_ items: [TipTapOutlineItem], _ activePos: Int?) -> Void)? = nil
     var onReaderScroll: ((_ collapsed: Bool) -> Void)? = nil
     var onImageExportEvent: (([String: Any]) -> Void)? = nil
     var onBodyReady: (() -> Void)? = nil
@@ -53,12 +58,17 @@ struct TipTapWebView: UIViewRepresentable {
                 locale: locale,
                 theme: theme,
                 placeholder: placeholder,
+                tapToEdit: tapToEdit,
+                shouldAutoFocusBody: shouldAutoFocusBody,
+                bodyFocusTarget: bodyFocusTarget,
                 onChange: onChange,
                 onResourcePress: onResourcePress,
                 onImagePreview: onImagePreview,
                 onDoubleTap: onDoubleTap,
+                onTapToEdit: onTapToEdit,
                 onPickImage: onPickImage,
                 onSearchResult: onSearchResult,
+                onOutlineChange: onOutlineChange,
                 onReaderScroll: onReaderScroll,
                 onImageExportEvent: onImageExportEvent,
                 onBodyReady: onBodyReady

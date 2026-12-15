@@ -14,7 +14,7 @@ import { apiError, notFound } from "./http-errors";
 import { isMemoShareExpired, recordMemoShareView } from "./memo-share-access";
 import { resolveObjectStorage } from "./object-storage";
 import { getAuditActor, getWorkspaceId, requireUser } from "./request-auth";
-import { setResourceContentHeaders } from "./resource-service";
+import { createResourceBlobResponse } from "./resource-service";
 import {
   isShareUnlockBlocked,
   nextShareUnlockFailure,
@@ -133,7 +133,7 @@ const selectMemoShareSql = `SELECT memo_id, token, slug, created_at, updated_at,
          expires_at, view_count, last_viewed_at
   FROM memo_shares WHERE memo_id = ? AND workspace_id = ?`;
 
-const NOTE_PROSE_COLUMNS = `note_prose_font_size, note_prose_line_height, note_prose_palette, note_prose_custom_css, note_prose_custom_colors`;
+const NOTE_PROSE_COLUMNS = `note_prose_font_size, note_prose_line_height, note_prose_palette, note_prose_custom_css, note_prose_custom_colors, note_prose_code_collapse_style, note_prose_code_collapse_min_lines`;
 
 const presentAccountNoteProse = (row: NoteProseAccountRow | null): AccountNoteProse => {
   const account = accountNoteProseFromRow(row);
@@ -167,26 +167,25 @@ export const serveSharedResource = async (c: AppContext, resource: SharedResourc
   );
   if (!object) return notFound(c, "Shared resource not found");
 
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set("Accept-Ranges", "bytes");
-  if (byteRange.kind === "range") {
-    const length = object.range?.length ?? byteRange.range.length;
-    headers.set("Content-Length", String(length));
-    headers.set(
-      "Content-Range",
-      `bytes ${byteRange.range.offset}-${byteRange.range.offset + length - 1}/${resource.byte_size}`,
-    );
-  } else {
-    headers.set("Content-Length", String(resource.byte_size));
-  }
-  setResourceContentHeaders(headers, resource);
-  headers.set("Cache-Control", "private, no-store");
-  headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
-  return new Response(object.body, { headers, status: byteRange.kind === "range" ? 206 : 200 });
+  return createResourceBlobResponse(resource, object, byteRange, {
+    extraHeaders: {
+      "Cache-Control": "private, no-store",
+      "X-Robots-Tag": "noindex, nofollow, noarchive",
+    },
+  });
 };
 
-export const registerPublicShareRoutes = (app: Hono<AppEnv>) => {
+export const registerPublicShareRoutes = (
+  app: Hono<AppEnv>,
+  dependencies?: { isDemoMode?: (env: Bindings) => boolean },
+) => {
+  const checkDemoMode = dependencies?.isDemoMode ?? ((env: Bindings) => isDemoModeEnabled(env.EDGE_EVER_DEMO_MODE));
+
+  app.use("/api/public/shares/*", async (c, next) => {
+    if (checkDemoMode(c.env)) return notFound(c, "Shared note not found");
+    await next();
+  });
+
   app.get("/api/public/shares/:token", async (c) => {
     const token = await resolveShareToken(c, c.req.param("token"));
     if (!token) return notFound(c, "Shared note not found");
@@ -194,7 +193,8 @@ export const registerPublicShareRoutes = (app: Hono<AppEnv>) => {
     const row = await c.env.storage.db.prepare(
       `SELECT ms.workspace_id, m.id AS memo_id, m.title, mc.content_json, mc.content_markdown, mc.content_text, mc.shared_table_revision, m.tags_json, m.updated_at, ms.password_hash, ms.expires_at, ms.show_updated_at, ms.show_branding,
               u.note_body_font, u.note_prose_font_size, u.note_prose_line_height, u.note_prose_palette,
-              u.note_prose_custom_css, u.note_prose_custom_colors
+              u.note_prose_custom_css, u.note_prose_custom_colors, u.note_prose_code_collapse_style,
+              u.note_prose_code_collapse_min_lines
        FROM memo_shares ms
        INNER JOIN memos m ON m.id = ms.memo_id AND m.workspace_id = ms.workspace_id
        INNER JOIN memo_contents_for_read mc ON mc.memo_id = m.id
@@ -399,6 +399,14 @@ export const registerMemoShareRoutes = (
       assignments.push("note_prose_custom_colors = ?");
       values.push(patch.customColors === null ? null : JSON.stringify(patch.customColors));
     }
+    if (patch.codeCollapseStyle !== undefined) {
+      assignments.push("note_prose_code_collapse_style = ?");
+      values.push(patch.codeCollapseStyle);
+    }
+    if (patch.codeCollapseMinLines !== undefined) {
+      assignments.push("note_prose_code_collapse_min_lines = ?");
+      values.push(patch.codeCollapseMinLines);
+    }
     assignments.push("updated_at = ?");
     values.push(isoNow(), actorId);
     await c.env.storage.db.prepare(
@@ -428,6 +436,9 @@ export const registerMemoShareRoutes = (
   app.post("/api/v1/memos/:id/share", async (c) => {
     const denied = requireUser(c);
     if (denied) return denied;
+    if (checkDemoMode(c.env)) {
+      return apiError(c, "demo_mode_restricted", "Public sharing is disabled in demo mode.", 403);
+    }
 
     c.header("Cache-Control", "private, no-store");
     const memoId = c.req.param("id");
@@ -468,6 +479,9 @@ export const registerMemoShareRoutes = (
   app.patch("/api/v1/memos/:id/share", zValidator("json", MemoShareUpdateSchema), async (c) => {
     const denied = requireUser(c);
     if (denied) return denied;
+    if (checkDemoMode(c.env)) {
+      return apiError(c, "demo_mode_restricted", "Public sharing is disabled in demo mode.", 403);
+    }
 
     c.header("Cache-Control", "private, no-store");
     const memoId = c.req.param("id");

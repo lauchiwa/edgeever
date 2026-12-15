@@ -1,16 +1,20 @@
 import type { Notebook } from "@edgeever/shared";
-import { IMPORT_DESTINATION_RESULT_KEY, type ImportFile, type ImportFormat, type ImportIssue, type ImportNotebook, type ImportNoteResult, type ImportRunResult, type ImportSummary } from "@edgeever/shared/note-import/types";
+import { importsIntoNotebook, IMPORT_DESTINATION_RESULT_KEY, type ImportFile, type ImportFormat, type ImportIssue, type ImportNotebook, type ImportNoteResult, type ImportRunResult, type ImportSummary } from "@edgeever/shared/note-import/types";
 import type { ImportProgress } from "./execute";
 import type { BrowserImportReader } from "./browser-reader";
 import { api, createNoteImportClient } from "../api";
+import { createClientUuid } from "../client-id";
 import { isMarkdownFile } from "../markdown-file-import";
+
+import type { SheetChange, SpreadsheetSummary } from "./spreadsheet-session";
 
 export type NoteImportSnapshot = {
   open: boolean; phase: "idle" | "scanning" | "ready" | "running" | "finished";
-  format: ImportFormat; summary?: ImportSummary; error?: string;
+  format: ImportFormat; summary?: ImportSummary & Partial<Pick<SpreadsheetSummary, "spreadsheet">>; error?: string;
   includeUnreferencedAttachments: boolean;
   skipInvalidEvernoteAttachments: boolean;
   markdownFolderName?: string; keepMarkdownRoot?: boolean;
+  mappingPending?: boolean;
   progress?: ImportProgress; scanningPath?: string; parentId: string;
   folders: ImportNotebook[]; issues: ImportIssue[]; results: ImportNoteResult[];
   destinations: Notebook[]; destinationStatus: "loading" | "ready" | "error";
@@ -18,13 +22,14 @@ export type NoteImportSnapshot = {
 };
 
 export const canConfirmImportDestination = (state: NoteImportSnapshot) => {
-  if (state.format !== "markdown") return true;
-  if (!state.parentId) return Boolean(state.keepMarkdownRoot);
+  if (!importsIntoNotebook(state.format)) return true;
+  if (state.mappingPending) return false;
+  if (!state.parentId) return state.format === "markdown" && Boolean(state.keepMarkdownRoot);
   return state.destinationStatus === "ready" && state.destinations.some(notebook => notebook.id === state.parentId);
 };
 
 export class NoteImportController {
-  private snapshot: NoteImportSnapshot = { open: false, phase: "idle", format: "evernote", includeUnreferencedAttachments: true, skipInvalidEvernoteAttachments: false, parentId: "", folders: [], issues: [], results: [], resultCount: 0, destinations: [], destinationStatus: "ready" };
+  private snapshot: NoteImportSnapshot = { open: false, phase: "idle", format: "evernote", includeUnreferencedAttachments: true, skipInvalidEvernoteAttachments: true, parentId: "", folders: [], issues: [], results: [], resultCount: 0, destinations: [], destinationStatus: "ready" };
   private files: ImportFile[] = [];
   private listeners = new Set<() => void>();
   private reader?: BrowserImportReader;
@@ -33,7 +38,7 @@ export class NoteImportController {
   private active = true;
   private generation = 0;
   private destinationRequest = 0;
-  private markdownDefaultParentId = "";
+  private defaultParentId = "";
   constructor(readonly accountId: string | null, readonly target: string, private label: () => string, private refresh: () => Promise<void>) {}
   get accountLabel() { return this.label(); }
   subscribe = (callback: () => void) => { this.listeners.add(callback); return () => { this.listeners.delete(callback); }; };
@@ -44,10 +49,10 @@ export class NoteImportController {
     for (const listener of this.listeners) listener();
   }
   activate = () => { this.active = true; };
-  open = (format?: ImportFormat, markdownDefaultParentId = "") => {
+  open = (format?: ImportFormat, defaultParentId = "") => {
     if (this.snapshot.phase === "idle") {
       this.generation++;
-      this.markdownDefaultParentId = markdownDefaultParentId;
+      this.defaultParentId = defaultParentId;
     }
     this.update({
       open: true,
@@ -75,6 +80,17 @@ export class NoteImportController {
     if (this.snapshot.phase !== "idle" || this.snapshot.format === format) return;
     this.generation++;
     this.update({ format, error: undefined });
+  };
+  configureSheet = async (change: SheetChange) => {
+    const reader = this.reader;
+    if (!reader || this.snapshot.phase !== "ready" || this.snapshot.mappingPending) return;
+    this.update({ mappingPending: true });
+    try {
+      const summary = await reader.configureSheet(change);
+      if (reader === this.reader) this.update({ summary, mappingPending: false, error: undefined });
+    } catch (error) {
+      if (reader === this.reader) this.update({ mappingPending: false, error: String(error) });
+    }
   };
   setParent = (parentId: string) => { if (this.snapshot.phase === "ready") this.update({ parentId }); };
   setIncludeUnreferencedAttachments = (includeUnreferencedAttachments: boolean) => {
@@ -111,8 +127,8 @@ export class NoteImportController {
     };
     const isCurrent = () => this.active && generation === this.generation;
     this.update({
-      phase: "scanning", error: undefined, summary: undefined, folders: [], issues: [], results: [], outcome: undefined, scanningPath: "",
-      parentId: parentId ?? (markdown ? this.markdownDefaultParentId : ""),
+      phase: "scanning", mappingPending: false, error: undefined, summary: undefined, folders: [], issues: [], results: [], outcome: undefined, scanningPath: "",
+      parentId: parentId ?? (importsIntoNotebook(this.snapshot.format) ? this.defaultParentId : ""),
       markdownFolderName: markdown ? markdownFolderName : undefined, keepMarkdownRoot: markdown && keepMarkdownRoot,
     });
     this.work = (async () => {
@@ -121,7 +137,7 @@ export class NoteImportController {
       this.reader = undefined;
       const [{ BrowserImportReader }, { BrowserImportIndex }] = await Promise.all([import("./browser-reader"), import("./browser-index")]);
       if (!this.active || generation !== this.generation) return;
-      const id = crypto.randomUUID();
+      const id = createClientUuid();
       const reader = new BrowserImportReader(id, this.snapshot.format, new BrowserImportIndex(id), path => { if (isCurrent()) this.update({ scanningPath: path }); });
       this.reader = reader;
       try {
@@ -184,7 +200,7 @@ export class NoteImportController {
       } catch (error) {
         const code = typeof error === "object" && error && "status" in error && error.status === 404 && !this.snapshot.progress ? "unsupportedImportServer" : error instanceof Error ? error.message : String(error);
         if (!isCurrent()) return;
-        if (code === "missingParent" && reader.format === "markdown") {
+        if (code === "missingParent" && importsIntoNotebook(reader.format)) {
           const boundDestination = await reader.index.get("folderResult", IMPORT_DESTINATION_RESULT_KEY);
           if (!isCurrent()) return;
           if (!boundDestination) {
@@ -217,7 +233,7 @@ export class NoteImportController {
     const generation = ++this.generation;
     const reader = this.reader;
     this.reader = undefined;
-    this.update({ open: false, phase: "idle", skipInvalidEvernoteAttachments: false, summary: undefined, outcome: undefined, results: [], issues: [], folders: [], error: undefined });
+    this.update({ open: false, phase: "idle", skipInvalidEvernoteAttachments: true, summary: undefined, outcome: undefined, results: [], issues: [], folders: [], error: undefined });
     void this.work.then(() => reader?.close()).catch(error => {
       if (generation === this.generation) this.update({ error: String(error) });
     });
@@ -227,7 +243,7 @@ export class NoteImportController {
     await this.reader?.close(); this.reader = undefined;
     this.generation++;
     this.files = [];
-    this.update({ phase: "idle", open: true, skipInvalidEvernoteAttachments: false, summary: undefined, error: undefined, outcome: undefined, progress: undefined, results: [], issues: [], folders: [], parentId: "" });
+    this.update({ phase: "idle", open: true, skipInvalidEvernoteAttachments: true, summary: undefined, error: undefined, outcome: undefined, progress: undefined, results: [], issues: [], folders: [], parentId: "" });
   };
   dispose = () => {
     this.files = [];

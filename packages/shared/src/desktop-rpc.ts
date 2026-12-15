@@ -1,3 +1,6 @@
+import type { ClientSearchPlan } from "./search-segmentation";
+import type { MemoListScope } from "./notebooks";
+import type { NotebookUpdateInput } from "./schemas";
 import type { TableSyncBase } from "./table-sync";
 import type { MemoDetail, MemoSummary, MemoTemplate, Notebook, ResourceListItem, ResourceStorageSummary } from "./types";
 import type { TiptapDoc } from "./content";
@@ -51,6 +54,7 @@ export const DESKTOP_RPC_METHODS = [
   "memo.pinBatch",
   "memo.merge",
   "memo.list",
+  "memo.listTodoMemos",
   "memo.get",
   "memo.create",
   "memo.update",
@@ -65,9 +69,12 @@ export const DESKTOP_RPC_METHODS = [
 export type DesktopRpcMethod = (typeof DESKTOP_RPC_METHODS)[number];
 
 export type DesktopMemoListParams = {
+  scope?: MemoListScope;
+  includeTotal?: boolean;
   notebookId?: string | null;
   notebookIds?: string[];
   q?: string;
+  searchPlan?: ClientSearchPlan;
   tag?: string;
   trash?: boolean;
   sort?: "updated-desc" | "updated-asc" | "created-desc" | "created-asc" | "title-asc" | "title-desc";
@@ -120,7 +127,8 @@ export type DesktopRpcResponses = {
   "memo.emptyTrash": { ok: true; deleted: number };
   "memo.pinBatch": { ok: true; updated: number };
   "memo.merge": { memo: MemoDetail };
-  "memo.list": { memos: MemoSummary[]; totalCount: number; nextCursor: string | null };
+  "memo.list": { memos: MemoSummary[]; totalCount?: number; nextCursor: string | null };
+  "memo.listTodoMemos": { memos: MemoDetail[] };
   "memo.get": { memo: MemoDetail };
   "memo.create": { memo: MemoDetail };
   "memo.update": { memo: MemoDetail };
@@ -151,7 +159,7 @@ export type DesktopRpcResponses = {
 export type DesktopRpcParams = {
   "notebook.list": Record<string, never>;
   "notebook.create": { name: string; parentId?: string | null };
-  "notebook.update": { notebookId: string; name?: string; parentId?: string | null; sortOrder?: number };
+  "notebook.update": { notebookId: string } & NotebookUpdateInput;
   "notebook.delete": { notebookId: string };
   "notebook.trash": { notebookId: string };
   "notebook.restore": { notebookId: string };
@@ -183,6 +191,7 @@ export type DesktopRpcParams = {
     };
   };
   "memo.list": DesktopMemoListParams;
+  "memo.listTodoMemos": Record<string, never>;
   "memo.get": { memoId: string; includeDeleted?: boolean };
   "memo.create": DesktopMemoCreateParams;
   "memo.update": DesktopMemoUpdateParams;

@@ -326,9 +326,10 @@ struct SettingsView: View {
                 preferenceBlock(
                     title: env.preferences.t("压缩笔记内图片", en: "Compress note images", pl: "Kompresuj obrazy w notatkach"),
                     description: env.preferences.t(
-                        "上传前将大图压缩为 WebP（最长边 2560），节省存储与流量。",
-                        en: "Compress large images to WebP (max edge 2560) before upload to save storage and bandwidth.",
-                        pl: "Przed przesłaniem kompresuj duże obrazy do WebP (najdłuższy bok 2560), aby oszczędzać miejsce i transfer."
+                        "上传前在本地压缩大图以节省空间，自动保护长截图宽度并跳过小图与动图；关闭可始终保留原图。",
+                        en: "Compress large images locally before upload while preserving long-screenshot width and skipping small or animated images. Turn off to always keep originals.",
+                        ja: "アップロード前に大きな画像を端末内で圧縮して容量を節約します（縦長スクショの幅を保ち、小さい画像やアニメーションは除外）。オフにすると常に元画像を保持します。",
+                        pl: "Kompresuj duże obrazy lokalnie przed przesłaniem, zachowując szerokość długich zrzutów ekranu i pomijając małe lub animowane obrazy. Wyłącz, aby zawsze zachowywać oryginały."
                     ),
                     showTopBorder: true
                 ) {
@@ -350,6 +351,33 @@ struct SettingsView: View {
                             en: "Show notes from sub-notebooks in parent notebooks",
                             ja: "親ノートブックにサブノートブックのノートを表示する",
                             pl: "Pokazuj notatki z podnotatników w notatnikach nadrzędnych"
+                        ))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                preferenceBlock(
+                    title: env.preferences.t(
+                        "点击正文直接进入编辑",
+                        en: "Tap body to edit",
+                        ja: "本文タップで編集を開始",
+                        pl: "Dotknij treści, aby edytować"
+                    ),
+                    description: env.preferences.t(
+                        "开启后，在阅读页点击正文空白或文字位置即可直接在点击处落光标编辑；关闭时仍需双击正文或点击右下角编辑按钮。",
+                        en: "When enabled, tapping text or body space in read view enters edit mode at that position. When off, double-tap the body or tap the edit button.",
+                        ja: "オンにすると、閲覧中に本文の文字や余白をタップした位置へカーソルを置いてすぐ編集できます。オフの場合はダブルタップまたは編集ボタンで編集に入ります。",
+                        pl: "Po włączeniu dotknięcie tekstu lub treści w widoku czytania otwiera edycję w dotkniętym miejscu. Gdy wyłączone, użyj podwójnego dotknięcia lub przycisku edycji."
+                    ),
+                    showTopBorder: true
+                ) {
+                    Toggle("", isOn: Bindable(env.preferences).tapBodyToEdit)
+                        .labelsHidden()
+                        .tint(AppTheme.accent)
+                        .accessibilityLabel(env.preferences.t(
+                            "是否在阅读页点击正文直接进入编辑",
+                            en: "Tap note body in read view to start editing",
+                            ja: "閲覧中に本文をタップしてすぐ編集を開始する",
+                            pl: "Dotknij treści notatki w widoku czytania, aby rozpocząć edycję"
                         ))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -765,7 +793,6 @@ struct SettingsView: View {
     private func containerImageSourceLabel(_ source: String?) -> String {
         switch source {
         case "official-ghcr": return "GitHub Container Registry (GHCR)"
-        case "official-cn-mirror": return env.preferences.t("中国大陆官方镜像", en: "Official mainland China mirror", pl: "Oficjalny mirror dla Chin kontynentalnych")
         case "custom": return env.preferences.t("自定义镜像", en: "Custom image", pl: "Własny obraz")
         default: return unknownSystemInfoValue
         }

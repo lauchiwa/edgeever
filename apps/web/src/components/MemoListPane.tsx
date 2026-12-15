@@ -67,10 +67,12 @@ import { MemoCard } from "./MemoCard";
 import { preopenNotePrintWindow } from "@/lib/note-print-window";
 import { MemoNotebookSites } from "./MemoNotebookSites";
 import { ClipboardCopyNotice } from "./ClipboardCopyNotice";
-import { WeChatCopyProgress } from "./WeChatCopyProgress";
+const WeChatCopyProgress = lazy(() =>
+  import("./WeChatCopyProgress").then((module) => ({ default: module.WeChatCopyProgress })),
+);
 import { cn } from "@/lib/utils";
 import { WORKSPACE_PAGE_TITLE_CLASSNAME } from "@/lib/workspace-ui";
-import type { Notebook, MemoSummary } from "@edgeever/shared";
+import type { Notebook, MemoSummary, SharedWithMeMemoSummary, SharedWithMeNotebook } from "@edgeever/shared";
 import { toggleMobileMemoFilterMode } from "@edgeever/shared/mobile-ui";
 import type {
   MemoFilterMode,
@@ -423,11 +425,19 @@ export const MemoListPane = ({
   isError,
   onRetry,
   multiSelectKeyDown,
+  sharedNotebooks = [],
+  selectedSharedNotebookId = null,
+  onSelectSharedNotebook,
+  isOnline = true,
 }: {
   isLoading: boolean;
   isRefreshing: boolean;
   isError: boolean;
   multiSelectKeyDown: boolean;
+  sharedNotebooks?: SharedWithMeNotebook[];
+  selectedSharedNotebookId?: string | null;
+  onSelectSharedNotebook?: (notebookId: string | null) => void;
+  isOnline?: boolean;
   notebooks: Notebook[];
   notebook: Notebook | null;
   selectedTag: string | null;
@@ -509,7 +519,7 @@ export const MemoListPane = ({
       if (!contextShareMemoId) throw new Error("Memo share query requires a memo id");
       return api.getMemoShare(contextShareMemoId);
     },
-    enabled: Boolean(contextShareMemoId && !isLocalMemoId(contextShareMemoId)),
+    enabled: Boolean(contextShareMemoId && !isLocalMemoId(contextShareMemoId) && view !== "shared"),
     retry: false,
     staleTime: 30_000,
   });
@@ -529,6 +539,7 @@ export const MemoListPane = ({
   const memoSortOptions = useMemo(() => getMemoSortOptions(t), [t]);
   const mobileFilterOptions = useMemo(() => filterOptions.filter((option: any) => option.value !== "all"), [filterOptions]);
   const visibleMemoIds = useMemo(() => memos.map((memo) => memo.id), [memos]);
+  const selectedIndex = selectedMemoId ? visibleMemoIds.indexOf(selectedMemoId) : -1;
   const moveNotebookOptions = useMemo(() => getNotebookMoveOptions(notebooks), [notebooks]);
   const selectedMemosInList = useMemo(() => memos.filter((memo) => selectedMemoIds.has(memo.id)), [memos, selectedMemoIds]);
 
@@ -560,14 +571,33 @@ export const MemoListPane = ({
     getItemKey: (index) => memos[index]?.id ?? index,
   });
 
-  const canEnterSelectionMode = visibleMemoIds.length > 0;
+  const canEnterSelectionMode = view !== "shared" && visibleMemoIds.length > 0;
   const selectedVisibleMemoCount = visibleMemoIds.filter((memoId) => selectedMemoIds.has(memoId)).length;
   const allVisibleMemosSelected = visibleMemoIds.length > 0 && selectedVisibleMemoCount === visibleMemoIds.length;
   const canToggleVisibleMemoSelection = visibleMemoIds.length > 0;
   const visibleSelectionToggleLabel = allVisibleMemosSelected ? t("memoList.selectedListNone") : t("memoList.selectedListAll");
 
-  const listTitle = view === "trash" ? t("memoList.trash") : selectedTag ? `#${selectedTag}` : notebook?.name ?? t("memoList.allMemos");
-  const listContextLabel = view === "trash" ? t("memoList.deletedMemos") : selectedTag ? t("memoList.tagFilter") : notebook ? t("memoList.currentNotebook") : t("memoList.allNotebooks");
+  const activeSharedNotebook = view === "shared" && selectedSharedNotebookId
+    ? sharedNotebooks.find((item) => item.id === selectedSharedNotebookId) ?? null
+    : null;
+  const listTitle = view === "shared"
+    ? activeSharedNotebook?.name ?? t("notebookPane.sharedWithMe")
+    : view === "trash"
+      ? t("memoList.trash")
+      : selectedTag
+        ? `#${selectedTag}`
+        : notebook?.name ?? t("memoList.allMemos");
+  const listContextLabel = view === "shared"
+    ? activeSharedNotebook
+      ? t("sharing.sharedWithMeOwner", { owner: activeSharedNotebook.owner.displayName || activeSharedNotebook.owner.username })
+      : t("sharing.internalReadOnlyBadge")
+    : view === "trash"
+      ? t("memoList.deletedMemos")
+      : selectedTag
+        ? t("memoList.tagFilter")
+        : notebook
+          ? t("memoList.currentNotebook")
+          : t("memoList.allNotebooks");
   const visibleCount = `${memos.length}${memos.length !== totalMemoCount ? ` / ${totalMemoCount}` : ""}`;
   const listCountLabel = view === "trash"
     ? t("memoList.deletedCount", { count: visibleCount })
@@ -669,7 +699,7 @@ export const MemoListPane = ({
 
   const handleCopyContextMemoToWeChat = async () => {
     const memo = memoContextMenu?.memo;
-    if (!memo || memo.diagramKind || memo.structuredTable || memo.infographic || memo.poster || wechatCopyPendingRef.current) return;
+    if (!memo || memo.diagramKind || memo.structuredTable || memo.infographic || memo.poster || memo.whiteboard || wechatCopyPendingRef.current) return;
     setMemoContextMenu(null);
     wechatCopyPendingRef.current = true;
     if (wechatCopyNoticeTimerRef.current !== null) {
@@ -796,7 +826,7 @@ export const MemoListPane = ({
   }, [onClearSelection, onReplaceSelection, selectedMemoIds, selectionMode, visibleMemoIds]);
 
   useEffect(() => {
-    if (!selectedMemoId || !visibleMemoIds.includes(selectedMemoId) || !isDesktopViewport()) {
+    if (!selectedMemoId || selectedIndex < 0 || !isDesktopViewport()) {
       return;
     }
 
@@ -810,13 +840,8 @@ export const MemoListPane = ({
       return;
     }
 
-    const selectedIndex = visibleMemoIds.indexOf(selectedMemoId);
-    if (selectedIndex < 0) {
-      return;
-    }
-
     memoListVirtualizer.scrollToIndex(selectedIndex, { align: "auto" });
-  }, [memoListVirtualizer, selectedMemoId, visibleMemoIds]);
+  }, [memoListVirtualizer, selectedMemoId, selectedIndex]);
 
   useEffect(() => {
     const wasSelectionMode = previousSelectionModeRef.current;
@@ -1157,13 +1182,13 @@ export const MemoListPane = ({
         {!mobileSearchActive && (
           <div className="mb-3 flex items-center justify-between gap-3 lg:hidden">
             <div className="flex min-w-0 items-center gap-2">
-              {(view === "trash" || selectedTag) && (
+              {(view === "trash" || view === "shared" || selectedTag) && (
                 <button
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
                   type="button"
                   title={t("notebookPane.backToList")}
                   aria-label={t("notebookPane.backToList")}
-                  onClick={view === "trash" ? onBackFromTrash : onClearTag}
+                  onClick={view === "trash" || view === "shared" ? onBackFromTrash : onClearTag}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -1199,14 +1224,14 @@ export const MemoListPane = ({
         )}
 
         <div className="mb-3 hidden min-w-0 lg:flex items-start gap-1">
-          {(view === "trash" || selectedTag) && (
+          {(view === "trash" || view === "shared" || selectedTag) && (
             <Button
               className="-ml-2 mt-0.5 shrink-0"
               size="icon"
               variant="ghost"
               title={t("notebookPane.backToList")}
               aria-label={t("notebookPane.backToList")}
-              onClick={view === "trash" ? onBackFromTrash : onClearTag}
+              onClick={view === "trash" || view === "shared" ? onBackFromTrash : onClearTag}
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
@@ -1427,13 +1452,48 @@ export const MemoListPane = ({
             </button>
           </m.div>
         )}
+        {view === "shared" && sharedNotebooks.length > 0 && onSelectSharedNotebook ? (
+          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => onSelectSharedNotebook(null)}
+              className={cn(
+                "shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                selectedSharedNotebookId === null
+                  ? "border-slate-800 bg-slate-800 text-white"
+                  : "border-slate-200 bg-card text-slate-600 hover:bg-slate-50 hover:text-slate-900",
+              )}
+            >
+              {t("sharing.sharedWithMeNotebooksAll")}
+            </button>
+            {sharedNotebooks.map((nb) => (
+              <button
+                key={nb.id}
+                type="button"
+                onClick={() => onSelectSharedNotebook(nb.id)}
+                className={cn(
+                  "shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                  selectedSharedNotebookId === nb.id
+                    ? "border-slate-800 bg-slate-800 text-white"
+                    : "border-slate-200 bg-card text-slate-600 hover:bg-slate-50 hover:text-slate-900",
+                )}
+              >
+                {nb.name} · {nb.owner.displayName || nb.owner.username}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </header>
 
       <div
         ref={setListScrollNode}
         className="relative min-h-0 flex-1 overflow-y-auto p-3 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:px-2 lg:py-2 lg:pb-3 lg:[scrollbar-gutter:stable_both-edges]"
       >
-        {isLoading || (isRefreshing && memos.length === 0) ? (
+        {view === "shared" && !isOnline ? (
+          <div className="rounded-md border border-dashed border-amber-300 bg-amber-50 px-4 py-9 text-center text-xs leading-5 text-amber-900">
+            {t("sharing.sharedWithMeOffline")}
+          </div>
+        ) : isLoading || (isRefreshing && memos.length === 0) ? (
           <div className="px-2 py-4 text-sm text-slate-500">{t("memoList.fetchingLatest")}</div>
         ) : isError && memos.length === 0 ? (
           <div className="rounded-md border border-dashed border-amber-300 bg-amber-50 px-4 py-9 text-center">
@@ -1449,16 +1509,18 @@ export const MemoListPane = ({
         ) : memos.length === 0 ? (
           <div className="rounded-md border border-dashed border-slate-300 bg-card px-4 py-9 text-center">
             <div className="text-sm font-semibold text-slate-800">
-              {memos.length === 0 ? (view === "trash" ? t("memoList.trashEmptyTitle") : t("memoList.emptyTitle")) : t("memoList.noFilteredTitle")}
+              {memos.length === 0 ? (view === "trash" ? t("memoList.trashEmptyTitle") : view === "shared" ? t("notebookPane.sharedWithMe") : t("memoList.emptyTitle")) : t("memoList.noFilteredTitle")}
             </div>
             <div className="mx-auto mt-2 max-w-[260px] text-xs leading-5 text-slate-500">
               {memos.length === 0
                 ? view === "trash"
                   ? t("memoList.trashEmptyDescription")
-                  : t("memoList.emptyDescription")
+                  : view === "shared"
+                    ? t("sharing.sharedWithMeEmpty")
+                    : t("memoList.emptyDescription")
                 : t("memoList.noFilteredDescription")}
             </div>
-            {memos.length === 0 && canCreateMemo && view !== "trash" && (
+            {memos.length === 0 && canCreateMemo && view !== "trash" && view !== "shared" && (
               <Button className="mt-4 justify-center" size="sm" variant="solid" onClick={() => onCreateMemo()} disabled={isCreating}>
                 <FilePlus2 className="h-4 w-4" />
                 {t("memoList.newMemo")}
@@ -1489,6 +1551,12 @@ export const MemoListPane = ({
                       dragMemoIds={selectedMemoIds.has(memo.id) ? Array.from(selectedMemoIds) : [memo.id]}
                       isLast={virtualRow.index === memos.length - 1}
                       isTrashView={view === "trash"}
+                      readOnlyShared={view === "shared"}
+                      sharedOwnerLabel={
+                        view === "shared" && "owner" in memo
+                          ? ((memo as SharedWithMeMemoSummary).owner.displayName || (memo as SharedWithMeMemoSummary).owner.username)
+                          : null
+                      }
                       selectionMode={selectionMode}
                       listDensity={listDensity}
                       showCompactDescription={showCompactDescription}
@@ -1663,7 +1731,7 @@ export const MemoListPane = ({
                     {t(isLocalMemoId(memoContextMenu.memo.id) ? "sharing.afterSync" : contextShareQuery.data?.share ? "sharing.manage" : "sharing.action")}
                   </DropdownMenuItem>
                   {!isLocalMemoId(memoContextMenu.memo.id) && <MemoNotebookSites key={memoContextMenu.memo.id} memoId={memoContextMenu.memo.id} presentation="menu" />}
-                  {!memoContextMenu.memo.diagramKind && !memoContextMenu.memo.structuredTable && !memoContextMenu.memo.infographic && !memoContextMenu.memo.poster && (
+                  {!memoContextMenu.memo.diagramKind && !memoContextMenu.memo.structuredTable && !memoContextMenu.memo.infographic && !memoContextMenu.memo.poster && !memoContextMenu.memo.whiteboard && (
                     <IconTooltip
                       side="right"
                       contentClassName="z-[110] max-w-xs whitespace-normal"
@@ -1739,7 +1807,11 @@ export const MemoListPane = ({
         </ClipboardCopyNotice>
       )}
 
-      {wechatCopyPending && <WeChatCopyProgress />}
+      {wechatCopyPending && (
+        <Suspense fallback={null}>
+          <WeChatCopyProgress />
+        </Suspense>
+      )}
 
       {wechatCopyNotice && (
         <ClipboardCopyNotice status={wechatCopyNotice}>

@@ -8,11 +8,21 @@ import { EditorPaneErrorBoundary } from "@/components/EditorPaneErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { api, getCachedDesktopSession } from "@/lib/api";
 import { getPersistentDataScopeOrigin } from "@/lib/app-page-path";
-import { getShortcutActionForEvent, readImageCompressionPreference, readShortcutSettingsPreference } from "@/lib/app-helpers";
+import {
+  DESKTOP_FOCUS_WIDTH_STORAGE_KEY,
+  getShortcutActionForEvent,
+  IMAGE_COMPRESSION_STORAGE_KEY,
+  readDesktopFocusWidthPreference,
+  readImageCompressionPreference,
+  readShortcutSettingsPreference,
+  writeDesktopFocusWidthPreference,
+  type DesktopFocusWidth,
+} from "@/lib/app-helpers";
 import { noteWindowSyncCompletedDetail } from "@/lib/desktop-note-windows";
 import { createLocalDataScope, putLocalMemo } from "@/lib/local-mirror";
 import { updateMemoSummaryInLists } from "@/lib/memo-list-cache";
 import { EdgeEverPluginHost } from "@/lib/plugins/plugin-host";
+import { createPluginAiAdapter } from "@/lib/plugins/plugin-ai-adapter";
 import { createRepository } from "@/lib/repository";
 import { cacheMemoDetail, memoDetailQueryKey, memoToSummary } from "@/lib/workspace-memo-cache";
 import { useNoteProse } from "@/hooks/useNoteProse";
@@ -50,13 +60,15 @@ export const NoteWindowApp = ({ memoId }: { memoId: string }) => {
     [userId],
   );
   const repository = useMemo(() => createRepository(localDataScope), [localDataScope]);
+  const pluginAiAdapter = useMemo(() => createPluginAiAdapter(api.pluginAi), []);
   // Plugins are never activated here, so no plugin code runs twice.
   const pluginHost = useMemo(() => new EdgeEverPluginHost({
     repository,
     scope: localDataScope,
-    aiAdapter: api.pluginAi,
+    aiAdapter: pluginAiAdapter,
     onWorkspaceChanged: async () => undefined,
-  }), [localDataScope, repository]);
+  }), [localDataScope, pluginAiAdapter, repository]);
+  useEffect(() => pluginHost.startThemeSync(), [pluginHost]);
   const memoQuery = useQuery({
     networkMode: "offlineFirst",
     queryKey: memoDetailQueryKey(memoId, "notebook"),
@@ -72,7 +84,25 @@ export const NoteWindowApp = ({ memoId }: { memoId: string }) => {
   });
   const { noteProse } = useNoteProse({ demoMode: sessionQuery.data?.demoMode ?? false });
   const [shortcutSettings] = useState(readShortcutSettingsPreference);
-  const [imageCompressionEnabled] = useState(readImageCompressionPreference);
+  const [imageCompressionEnabled, setImageCompressionEnabled] = useState(readImageCompressionPreference);
+  const [focusWidth, setFocusWidthState] = useState(readDesktopFocusWidthPreference);
+
+  const handleFocusWidthChange = useCallback((width: DesktopFocusWidth) => {
+    setFocusWidthState(width);
+    writeDesktopFocusWidthPreference(width);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === IMAGE_COMPRESSION_STORAGE_KEY) {
+        setImageCompressionEnabled(readImageCompressionPreference());
+      } else if (event.key === DESKTOP_FOCUS_WIDTH_STORAGE_KEY) {
+        setFocusWidthState(readDesktopFocusWidthPreference());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [tokens, setTokens] = useState({ search: 0, replace: 0, ai: 0, saveAndSync: 0, readingProtection: 0, editorMode: 0, outline: 0, title: 0, body: 0 });
   const [closeError, setCloseError] = useState(false);
@@ -162,9 +192,17 @@ export const NoteWindowApp = ({ memoId }: { memoId: string }) => {
     bridge?.notifyNoteWindowSaved?.();
   }, [bridge, localDataScope, queryClient]);
 
-  const openInMainWindow = useCallback((targetMemoId: string) => {
-    void bridge?.openMemoInMainWindow?.(targetMemoId);
+  const openInMainWindow = useCallback((targetMemoId: string, options?: { heading?: string | null }) => {
+    void bridge?.openMemoInMainWindow?.(targetMemoId, options?.heading ?? undefined);
   }, [bridge]);
+
+  const openCompanionNoteInMainWindow = useCallback((
+    targetMemoId: string,
+    _notebookId: string,
+    options?: { search?: string; heading?: string | null },
+  ) => {
+    openInMainWindow(targetMemoId, options);
+  }, [openInMainWindow]);
 
   const handleDeleted = useCallback(async (deletedMemoId: string) => {
     await repository.deleteMemo(deletedMemoId);
@@ -207,6 +245,8 @@ export const NoteWindowApp = ({ memoId }: { memoId: string }) => {
             pluginHost={pluginHost}
             desktopFocusMode={focusMode}
             onToggleDesktopFocusMode={() => setFocusMode((value) => !value)}
+            desktopFocusWidth={focusWidth}
+            onChangeDesktopFocusWidth={handleFocusWidthChange}
             noteProse={noteProse}
             mobileDefaultEditMemoId={null}
             isTrashView={false}
@@ -225,7 +265,7 @@ export const NoteWindowApp = ({ memoId }: { memoId: string }) => {
             bodyFocusToken={tokens.body}
             onSyncRequested={async () => bridge?.notifyNoteWindowSaved?.()}
             onOpenMemo={openInMainWindow}
-            onOpenCompanionNote={openInMainWindow}
+            onOpenCompanionNote={openCompanionNoteInMainWindow}
             onOpenExecutionCenter={noop}
             onBackToList={noop}
             onSaved={handleSaved}

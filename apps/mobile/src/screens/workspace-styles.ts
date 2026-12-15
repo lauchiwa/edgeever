@@ -1,5 +1,5 @@
 import { StyleSheet } from "react-native";
-import { MEMO_CONTENT_STYLE } from "@edgeever/shared";
+import { MEMO_CONTENT_STYLE } from "@edgeever/shared/mobile-native";
 import { MOBILE_UI_METRICS } from "@edgeever/shared/mobile-ui";
 import { resolveMobileThemeStyles, type MobileResolvedTheme } from "../lib/mobile-theme";
 
@@ -1764,6 +1764,67 @@ const baseWorkspaceStyles = StyleSheet.create({
   },
   actionSheetItemTextDanger: {
     color: "#b91c1c",
+  },
+  outlineSheetHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingBottom: 6,
+  },
+  outlineSheetControls: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 2,
+  },
+  outlineSheetControlButton: {
+    alignItems: "center",
+    borderRadius: 8,
+    height: 34,
+    justifyContent: "center",
+    width: 34,
+  },
+  outlineSheetScroll: {
+    maxHeight: 420,
+  },
+  outlineSheetList: {
+    gap: 2,
+    paddingBottom: 4,
+  },
+  outlineSheetRow: {
+    alignItems: "center",
+    borderRadius: 8,
+    flexDirection: "row",
+    minHeight: 42,
+    paddingRight: 10,
+  },
+  outlineSheetRowActive: {
+    backgroundColor: "#f1f5f9",
+  },
+  outlineSheetToggleButton: {
+    alignItems: "center",
+    height: 36,
+    justifyContent: "center",
+    width: 30,
+  },
+  outlineSheetToggleSpacer: {
+    height: 36,
+    width: 30,
+  },
+  outlineSheetItemButton: {
+    flex: 1,
+    justifyContent: "center",
+    minHeight: 40,
+    paddingVertical: 8,
+  },
+  outlineSheetItemText: {
+    color: "#334155",
+    fontSize: 14,
+    fontWeight: "500",
+    lineHeight: 20,
+  },
+  outlineSheetItemTextActive: {
+    color: "#0f172a",
+    fontWeight: "700",
   },
   sheetOptionRow: {
     alignItems: "center",

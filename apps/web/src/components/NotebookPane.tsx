@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import * as m from "motion/react-m";
@@ -10,6 +10,16 @@ import {
   Plus,
   LayoutGrid,
   LayoutList,
+  ListTodo,
+  Bell,
+  Bookmark,
+  Calendar,
+  Compass,
+  Inbox,
+  Network,
+  Puzzle,
+  Rss,
+  Sparkles,
   LayoutTemplate,
   GitFork,
   Component,
@@ -30,7 +40,10 @@ import {
   RotateCcw,
   FileText,
   LockKeyhole,
+  PenTool,
+  Upload,
   Workflow,
+  Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -42,11 +55,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ClipboardCopyNotice } from "./ClipboardCopyNotice";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { NotebookTreeItem } from "./NotebookTreeItem";
 import { api, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
+import { formatTransferBytes } from "@/lib/desktop-resources";
+import type { StagedUploadProgress } from "@/lib/desktop-sync";
 import { cn } from "@/lib/utils";
 import { useShowDescendantNotesPreference } from "@/lib/descendant-notes-preference";
-import { BETA_BADGE_CLASSNAME } from "@/lib/workspace-ui";
 import type { Notebook, AuthUser, NoteCreateKind } from "@edgeever/shared";
 import type { NotebookDropPosition, NotebookSortMode } from "@/lib/app-helpers";
 import type { SyncQueueSummary } from "@/lib/sync-queue";
@@ -62,7 +78,7 @@ import {
   writeNotebookTreeCollapsedIdsPreference,
   writeNotebookSortPreference,
 } from "@/lib/app-helpers";
-import type { EdgeEverRepository } from "@/lib/repository";
+import type { PluginSidebarIcon } from "@edgeever/plugin-api";
 import type { EdgeEverPluginHost } from "@/lib/plugins/plugin-host";
 import { statusSettleMotion } from "@/lib/motion";
 import { ClientDownloadLinks } from "./ClientDownloadLinks";
@@ -75,17 +91,46 @@ const DesktopSyncIssuesDialog = lazy(() => import("./DesktopSyncIssuesDialog").t
 const NOTEBOOK_SIDEBAR_ID = "edgeever-notebook-sidebar";
 const NOTEBOOK_DRAG_SCROLL_EDGE_PX = 56;
 const NOTEBOOK_DRAG_SCROLL_MAX_STEP_PX = 18;
+
+const renderPluginSidebarIcon = (icon: PluginSidebarIcon): ReactNode => {
+  switch (icon) {
+    case "list-todo":
+      return <ListTodo className="h-4 w-4" />;
+    case "calendar":
+      return <Calendar className="h-4 w-4" />;
+    case "bell":
+      return <Bell className="h-4 w-4" />;
+    case "inbox":
+      return <Inbox className="h-4 w-4" />;
+    case "sparkles":
+      return <Sparkles className="h-4 w-4" />;
+    case "bookmark":
+      return <Bookmark className="h-4 w-4" />;
+    case "compass":
+      return <Compass className="h-4 w-4" />;
+    case "rss":
+      return <Rss className="h-4 w-4" />;
+    case "network":
+      return <Network className="h-4 w-4" />;
+    default:
+      return <Puzzle className="h-4 w-4" />;
+  }
+};
 const SidebarNavButton = ({
   active = false,
   tone = "default",
   icon,
   label,
+  badge,
+  badgeTone = "default",
   onClick,
 }: {
   active?: boolean;
   tone?: "default" | "warning";
   icon: ReactNode;
   label: string;
+  badge?: number;
+  badgeTone?: "default" | "danger";
   onClick: () => void;
 }) => (
   <button
@@ -103,6 +148,18 @@ const SidebarNavButton = ({
   >
     <span className="flex h-4 w-4 shrink-0 items-center justify-center transition-colors duration-200">{icon}</span>
     <span className="min-w-0 flex-1 truncate">{label}</span>
+    {typeof badge === "number" && badge > 0 && (
+      <span
+        className={cn(
+          "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+          badgeTone === "danger"
+            ? "bg-rose-100 text-rose-700"
+            : "bg-slate-100 text-slate-600",
+        )}
+      >
+        {badge > 99 ? "99+" : badge}
+      </span>
+    )}
   </button>
 );
 
@@ -315,9 +372,11 @@ const SidebarRailButton = ({
 const CreateMemoTypeItems = ({
   onCreateMemo,
   onOpenTemplates,
+  onOpenImport,
 }: {
   onCreateMemo: (kind?: NoteCreateKind) => void;
   onOpenTemplates?: () => void;
+  onOpenImport?: () => void;
 }) => {
   const { t } = useTranslation();
 
@@ -346,7 +405,10 @@ const CreateMemoTypeItems = ({
       <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={() => onCreateMemo("poster")}>
         <FileText className="h-4 w-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{t("poster.name")}</span>
-        <span className={BETA_BADGE_CLASSNAME}>Beta</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={() => onCreateMemo("whiteboard")}>
+        <PenTool className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{t("whiteboard.menuLabel")}</span>
       </DropdownMenuItem>
       <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={() => onCreateMemo("table")}>
         <Table2 className="h-4 w-4 shrink-0" />
@@ -356,13 +418,21 @@ const CreateMemoTypeItems = ({
         <LockKeyhole className="h-4 w-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{t("encryptedNote.name")}</span>
       </DropdownMenuItem>
-      {onOpenTemplates && (
+      {(onOpenTemplates || onOpenImport) && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={onOpenTemplates}>
-            <LayoutTemplate className="h-4 w-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{t("templates.useTemplate")}</span>
-          </DropdownMenuItem>
+          {onOpenTemplates && (
+            <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={onOpenTemplates}>
+              <LayoutTemplate className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t("templates.useTemplate")}</span>
+            </DropdownMenuItem>
+          )}
+          {onOpenImport && (
+            <DropdownMenuItem className="gap-2 text-xs leading-5" onSelect={onOpenImport}>
+              <Upload className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t("noteImport.importNotes")}</span>
+            </DropdownMenuItem>
+          )}
         </>
       )}
     </>
@@ -410,16 +480,63 @@ const SyncStatusBar = ({
 }) => {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [stagedUpload, setStagedUpload] = useState<StagedUploadProgress | null>(null);
+  const [confirmedFilename, setConfirmedFilename] = useState<string | null>(null);
+
+  useEffect(() => {
+    let confirmedTimer: number | null = null;
+    const handleProgress = (event: Event) => {
+      const detail = (event as CustomEvent<StagedUploadProgress | null>).detail ?? null;
+      if (!detail) {
+        setStagedUpload(null);
+        return;
+      }
+      if (detail.phase === "confirmed") {
+        setStagedUpload(null);
+        setConfirmedFilename(detail.filename);
+        if (confirmedTimer !== null) window.clearTimeout(confirmedTimer);
+        confirmedTimer = window.setTimeout(() => {
+          setConfirmedFilename(null);
+        }, 4000);
+        return;
+      }
+      if (detail.phase === "error") {
+        setStagedUpload(null);
+        return;
+      }
+      setConfirmedFilename(null);
+      setStagedUpload(detail);
+    };
+    window.addEventListener("edgeever:staged-upload-progress", handleProgress);
+    return () => {
+      window.removeEventListener("edgeever:staged-upload-progress", handleProgress);
+      if (confirmedTimer !== null) window.clearTimeout(confirmedTimer);
+    };
+  }, []);
+
   const hasQueuedWork = summary.total > 0;
-  const isPassiveSynced = isOnline && summary.conflict === 0 && !hasQueuedWork && !isSyncing;
-  const label = getSyncStatusLabel(summary, isOnline, isSyncing, t);
+  const isPassiveSynced = isOnline && summary.conflict === 0 && !hasQueuedWork && !isSyncing && !stagedUpload && !confirmedFilename;
+  const baseLabel = getSyncStatusLabel(summary, isOnline, isSyncing, t);
+  const label = stagedUpload?.phase === "uploading" && stagedUpload.totalBytes > 0
+    ? t("notebookPane.sync.uploadingProgress", {
+        uploaded: formatTransferBytes(stagedUpload.uploadedBytes),
+        total: formatTransferBytes(stagedUpload.totalBytes),
+        percent: Math.min(100, Math.round((stagedUpload.uploadedBytes / stagedUpload.totalBytes) * 100)),
+      })
+    : stagedUpload?.phase === "completing"
+      ? t("notebookPane.sync.confirmingUpload")
+      : confirmedFilename && isOnline && !hasQueuedWork && !isSyncing
+        ? t("notebookPane.sync.uploadConfirmed", { filename: confirmedFilename })
+        : baseLabel;
   const statusClassName = !isOnline
     ? "h-7 border-slate-200 bg-slate-50 px-2.5 text-slate-600"
     : summary.conflict > 0
       ? "h-7 border-amber-200 bg-amber-50 px-2.5 text-amber-800"
-      : hasQueuedWork || isSyncing
-        ? "h-7 border-slate-200 bg-slate-50 px-2.5 text-slate-700"
-        : "h-6 border-transparent bg-transparent px-1.5 text-slate-500";
+      : confirmedFilename && !hasQueuedWork && !isSyncing
+        ? "h-7 border-emerald-200 bg-emerald-50 px-2.5 text-emerald-700"
+        : hasQueuedWork || isSyncing || Boolean(stagedUpload)
+          ? "h-7 border-slate-200 bg-slate-50 px-2.5 text-slate-700"
+          : "h-6 border-transparent bg-transparent px-1.5 text-slate-500";
 
   return (
     <div
@@ -496,7 +613,8 @@ const SyncStatusBar = ({
 };
 
 export const NotebookPane = ({
-  repository,
+  notebooks,
+  isLoading,
   user,
   view,
   selectedNotebookId,
@@ -505,13 +623,17 @@ export const NotebookPane = ({
   onRenameNotebook,
   onImportMarkdown,
   onEditNotebookAppearance,
+  onToggleAllNotes,
   onDeleteNotebook,
   onMoveNotebook,
   onMoveMemos,
   onBackToList,
+  onOpenSharedWithMe,
+  showSharedWithMe = false,
   onOpenTags,
   onOpenAssets,
   onOpenTemplates,
+  onOpenImport,
   pluginHost,
   onOpenPluginManager,
   onOpenTrash,
@@ -532,7 +654,8 @@ export const NotebookPane = ({
   onToggleCollapsed,
   collapseShortcutLabel,
 }: {
-  repository: EdgeEverRepository;
+  notebooks: Notebook[];
+  isLoading: boolean;
   user: AuthUser | null;
   view: string;
   selectedNotebookId: string | null;
@@ -541,13 +664,17 @@ export const NotebookPane = ({
   onRenameNotebook: (notebook: Notebook) => void;
   onImportMarkdown: (notebookId: string) => void;
   onEditNotebookAppearance: (notebook: Notebook) => void;
+  onToggleAllNotes: (notebook: Notebook) => void;
   onDeleteNotebook: (notebook: Notebook) => void;
   onMoveNotebook: (notebookId: string, targetNotebookId: string, position: NotebookDropPosition) => void;
   onMoveMemos: (memoIds: string[], targetNotebookId: string) => void;
   onBackToList: () => void;
+  onOpenSharedWithMe?: () => void;
+  showSharedWithMe?: boolean;
   onOpenTags: () => void;
   onOpenAssets: () => void;
   onOpenTemplates: () => void;
+  onOpenImport?: () => void;
   pluginHost: EdgeEverPluginHost;
   onOpenPluginManager: () => void;
   onOpenTrash: () => void;
@@ -574,6 +701,7 @@ export const NotebookPane = ({
   collapseShortcutLabel?: string;
 }) => {
   const { t } = useTranslation();
+  const pluginSnapshot = useSyncExternalStore(pluginHost.subscribe, pluginHost.getSnapshot, pluginHost.getSnapshot);
   const showDescendantNotes = useShowDescendantNotesPreference();
   const { unseen: deployedUpdateUnseen } = useDeployedUpdateNotice();
   // Temporarily keep template actions out of the primary workspace navigation.
@@ -584,6 +712,19 @@ export const NotebookPane = ({
   const [notebookSortMode, setNotebookSortMode] = useState<NotebookSortMode>(readNotebookSortPreference);
   const [collapsedNotebookIds, setCollapsedNotebookIds] = useState<Set<string>>(readNotebookTreeCollapsedIdsPreference);
   const [notebookSectionCollapsed, setNotebookSectionCollapsed] = useState(readNotebookSectionCollapsedPreference);
+
+  const [idCopyNotice, setIdCopyNotice] = useState<{ id: string; status: "copied" | "error" } | null>(null);
+
+  const handleCopyNotebookId = async (id: string) => {
+    const copied = await copyTextToClipboard(id).catch(() => false);
+    setIdCopyNotice({ id, status: copied ? "copied" : "error" });
+  };
+
+  useEffect(() => {
+    if (!idCopyNotice) return;
+    const timer = window.setTimeout(() => setIdCopyNotice(null), idCopyNotice.status === "copied" ? 2200 : 3000);
+    return () => window.clearTimeout(timer);
+  }, [idCopyNotice]);
 
   const handleMoveNotebook = useCallback((notebookId: string, targetNotebookId: string, position: NotebookDropPosition) => {
     setNotebookSortMode("custom");
@@ -645,13 +786,6 @@ export const NotebookPane = ({
     notebookDragScrollFrameRef.current = window.requestAnimationFrame(tick);
   };
 
-  const notebooksQuery = useQuery({
-    queryKey: ["notebooks"],
-    queryFn: () => repository.listNotebooks(),
-    networkMode: "offlineFirst",
-  });
-
-  const notebooks = notebooksQuery.data?.notebooks ?? [];
   const notebookSortOptions = useMemo(() => getNotebookSortOptions(t), [t]);
   const notebookSharesQuery = useQuery({
     queryKey: ["notebook-shares", getConfiguredDesktopApiBaseUrl(), user?.id],
@@ -662,7 +796,6 @@ export const NotebookPane = ({
   });
   const sharedNotebookIds = useMemo(() => new Set(notebookSharesQuery.data?.shares.map(share => share.notebookId) ?? []), [notebookSharesQuery.data]);
   const tree = useMemo(() => buildNotebookTree(notebooks, getNotebookSortComparator(notebookSortMode)), [notebooks, notebookSortMode]);
-  const isLoading = notebooksQuery.isLoading;
   const activeNotebookSortLabel = notebookSortOptions.find((option) => option.value === notebookSortMode)?.label ?? t("options.notebookSort.nameAsc");
 
   useEffect(() => {
@@ -788,8 +921,12 @@ export const NotebookPane = ({
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]:rotate-180" aria-hidden="true" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" sideOffset={8} className="w-52">
-              <CreateMemoTypeItems onCreateMemo={onCreateMemo} onOpenTemplates={showTemplateEntry ? onOpenTemplates : undefined} />
+            <DropdownMenuContent align="start" sideOffset={8} className="w-60">
+              <CreateMemoTypeItems
+                onCreateMemo={onCreateMemo}
+                onOpenTemplates={showTemplateEntry ? onOpenTemplates : undefined}
+                onOpenImport={onOpenImport}
+              />
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -814,6 +951,28 @@ export const NotebookPane = ({
             label={t("notebookPane.allMemos")}
             onClick={onBackToList}
           />
+          {pluginSnapshot.sidebarItems.map((item) => (
+            <SidebarNavButton
+              key={`${item.pluginId}:${item.id}`}
+              icon={renderPluginSidebarIcon(item.icon)}
+              label={item.label}
+              badge={item.badge ?? undefined}
+              badgeTone={item.badgeTone}
+              onClick={() => {
+                void pluginHost.runSidebarItem(item.pluginId, item.id).catch((error) => {
+                  console.error("Plugin sidebar item failed", error);
+                });
+              }}
+            />
+          ))}
+          {showSharedWithMe && onOpenSharedWithMe ? (
+            <SidebarNavButton
+              active={view === "shared"}
+              icon={<Users className="h-4 w-4" />}
+              label={t("notebookPane.sharedWithMe")}
+              onClick={onOpenSharedWithMe}
+            />
+          ) : null}
           {(demoMode || (import.meta.env.DEV && typeof __EDGEEVER_DEVELOPMENT_PROFILE__ !== "undefined" && __EDGEEVER_DEVELOPMENT_PROFILE__ === "local")) && onResetDemo && (
             <SidebarNavButton
               tone="warning"
@@ -889,9 +1048,11 @@ export const NotebookPane = ({
                 selectedNotebookId={selectedNotebookId}
                 onSelect={onSelect}
                 onCreateNotebook={onCreateNotebook}
+                onCopyNotebookId={handleCopyNotebookId}
                 onRenameNotebook={onRenameNotebook}
                 onImportMarkdown={onImportMarkdown}
-              onEditNotebookAppearance={onEditNotebookAppearance}
+                onEditNotebookAppearance={onEditNotebookAppearance}
+                onToggleAllNotes={onToggleAllNotes}
                 onDeleteNotebook={onDeleteNotebook}
                 onMoveNotebook={handleMoveNotebook}
                 onMoveMemos={onMoveMemos}
@@ -944,8 +1105,12 @@ export const NotebookPane = ({
                   </TooltipTrigger>
                   <TooltipContent side="right">{t("diagram.createType")}</TooltipContent>
                 </Tooltip>
-                <DropdownMenuContent align="start" side="right" sideOffset={8} className="w-52">
-                  <CreateMemoTypeItems onCreateMemo={onCreateMemo} onOpenTemplates={showTemplateEntry ? onOpenTemplates : undefined} />
+                <DropdownMenuContent align="start" side="right" sideOffset={8} className="w-60">
+                  <CreateMemoTypeItems
+                    onCreateMemo={onCreateMemo}
+                    onOpenTemplates={showTemplateEntry ? onOpenTemplates : undefined}
+                    onOpenImport={onOpenImport}
+                  />
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -957,6 +1122,27 @@ export const NotebookPane = ({
                 label={t("notebookPane.allMemos")}
                 onClick={onBackToList}
               />
+              {pluginSnapshot.sidebarItems.map((item) => (
+                <SidebarRailButton
+                  key={`${item.pluginId}:${item.id}`}
+                  icon={renderPluginSidebarIcon(item.icon)}
+                  label={item.label}
+                  notice={item.badgeTone === "danger" && (item.badge ?? 0) > 0}
+                  onClick={() => {
+                    void pluginHost.runSidebarItem(item.pluginId, item.id).catch((error) => {
+                      console.error("Plugin sidebar item failed", error);
+                    });
+                  }}
+                />
+              ))}
+              {showSharedWithMe && onOpenSharedWithMe ? (
+                <SidebarRailButton
+                  active={view === "shared"}
+                  icon={<Users className="h-4 w-4" />}
+                  label={t("notebookPane.sharedWithMe")}
+                  onClick={onOpenSharedWithMe}
+                />
+              ) : null}
               <SidebarRailButton
                 active={view === "notebook" && selectedNotebookId !== null}
                 icon={<NotebookIcon className="h-4 w-4" />}
@@ -1041,6 +1227,11 @@ export const NotebookPane = ({
           </div>
         </div>
       </footer>
+      )}
+      {idCopyNotice && (
+        <ClipboardCopyNotice status={idCopyNotice.status}>
+          {t(idCopyNotice.status === "copied" ? "notebookTree.idCopied" : "notebookTree.idCopyFailed", { id: idCopyNotice.id })}
+        </ClipboardCopyNotice>
       )}
     </div>
   );

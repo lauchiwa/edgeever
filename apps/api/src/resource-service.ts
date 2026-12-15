@@ -1,5 +1,7 @@
 import {
   SUPPORTED_IMAGE_MIME_TYPES,
+  WHITEBOARD_PREVIEW_FILENAME,
+  WHITEBOARD_SCENE_FILENAME,
   isPdfAttachment,
   resolvePlayableMediaMimeType,
   setSvgResourceSecurityHeaders,
@@ -21,7 +23,8 @@ import {
   notebookAccessBinds,
   type NotebookAccess,
 } from "./token-notebook-access";
-import type { DatabaseAdapter } from "./storage-contract";
+import type { ByteRangeResult } from "./byte-range";
+import type { BlobObjectAdapter, DatabaseAdapter } from "./storage-contract";
 
 export const MAX_IMAGE_UPLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_ATTACHMENT_UPLOAD_BYTES = 1024 * 1024 * 1024;
@@ -235,7 +238,12 @@ export const listResourcesForMemo = async (
   return rows.results.map(mapResource);
 };
 
-export const listResourcesForMcp = async (
+const INTERNAL_WHITEBOARD_RESOURCE_FILTER = `AND NOT (
+  instr(COALESCE(mc.content_markdown, ''), '<!-- edgeever-whiteboard-v1:') > 0
+  AND COALESCE(r.filename, '') IN (?, ?)
+)`;
+
+export const listWorkspaceResources = async (
   database: DatabaseAdapter,
   workspaceId: string,
   limit: number,
@@ -247,6 +255,7 @@ export const listResourcesForMcp = async (
   const accessBinds = notebookAccess?.restricted
     ? notebookAccessBinds(notebookAccess, "read")
     : [];
+  const internalResourceBinds = [WHITEBOARD_SCENE_FILENAME, WHITEBOARD_PREVIEW_FILENAME];
   const [rows, stats] = await Promise.all([
     database.prepare(
       `SELECT r.id, r.memo_id, r.original_memo_id, r.bucket_name, r.object_key, r.storage_config_id, r.kind,
@@ -255,19 +264,21 @@ export const listResourcesForMcp = async (
               m.is_deleted AS memo_is_deleted
        FROM resources r
        INNER JOIN memos m ON m.id = r.memo_id
-       WHERE m.workspace_id = ? AND r.is_deleted = 0 ${accessFilter}
+       LEFT JOIN memo_contents mc ON mc.memo_id = m.id
+       WHERE m.workspace_id = ? AND r.is_deleted = 0 ${accessFilter} ${INTERNAL_WHITEBOARD_RESOURCE_FILTER}
        ORDER BY r.created_at DESC
        LIMIT ?`,
-    ).bind(workspaceId, ...accessBinds, limit).all<ResourceListRow>(),
+    ).bind(workspaceId, ...accessBinds, ...internalResourceBinds, limit).all<ResourceListRow>(),
     database.prepare(
       `SELECT COUNT(*) AS total_count,
-              COALESCE(SUM(byte_size), 0) AS total_bytes,
-              COALESCE(SUM(CASE WHEN kind = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
-              COALESCE(SUM(CASE WHEN kind = 'attachment' THEN 1 ELSE 0 END), 0) AS attachment_count
+              COALESCE(SUM(r.byte_size), 0) AS total_bytes,
+              COALESCE(SUM(CASE WHEN r.kind = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
+              COALESCE(SUM(CASE WHEN r.kind = 'attachment' THEN 1 ELSE 0 END), 0) AS attachment_count
        FROM resources r
        INNER JOIN memos m ON m.id = r.memo_id
-       WHERE m.workspace_id = ? AND r.is_deleted = 0 ${accessFilter}`,
-    ).bind(workspaceId, ...accessBinds).first<ResourceStatsRow>(),
+       LEFT JOIN memo_contents mc ON mc.memo_id = m.id
+       WHERE m.workspace_id = ? AND r.is_deleted = 0 ${accessFilter} ${INTERNAL_WHITEBOARD_RESOURCE_FILTER}`,
+    ).bind(workspaceId, ...accessBinds, ...internalResourceBinds).first<ResourceStatsRow>(),
   ]);
 
   return {
@@ -275,6 +286,13 @@ export const listResourcesForMcp = async (
     summary: mapResourceStorageSummary(stats),
   };
 };
+
+export const listResourcesForMcp = (
+  database: DatabaseAdapter,
+  workspaceId: string,
+  limit: number,
+  notebookAccess?: NotebookAccess,
+) => listWorkspaceResources(database, workspaceId, limit, notebookAccess);
 
 type ResourceCreateInput = {
   memoId: string;
@@ -549,4 +567,49 @@ export const setResourceContentHeaders = (
   headers.set("Content-Disposition", inline ? contentDispositionInline(resource.filename) : contentDispositionAttachment(resource.filename));
   headers.set("X-Content-Type-Options", "nosniff");
   setSvgResourceSecurityHeaders(headers);
+};
+
+/** Builds a 200 or 206 resource blob response with Content-Length, Range, and validator headers. */
+export const createResourceBlobResponse = (
+  resource: Pick<ResourceRow, "kind" | "mime_type" | "filename" | "byte_size">,
+  object: BlobObjectAdapter,
+  byteRange: ByteRangeResult,
+  options?: {
+    defaultCacheControl?: string;
+    extraHeaders?: Record<string, string>;
+  },
+) => {
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  if (!headers.has("ETag") && object.httpEtag) {
+    headers.set("ETag", object.httpEtag);
+  }
+  if (!headers.has("Last-Modified") && object.uploaded) {
+    headers.set("Last-Modified", object.uploaded.toUTCString());
+  }
+  if (options?.defaultCacheControl && !headers.has("Cache-Control")) {
+    headers.set("Cache-Control", options.defaultCacheControl);
+  }
+  headers.set("Accept-Ranges", "bytes");
+  if (byteRange.kind === "range") {
+    const length = object.range?.length ?? byteRange.range.length;
+    headers.set("Content-Length", String(length));
+    headers.set(
+      "Content-Range",
+      `bytes ${byteRange.range.offset}-${byteRange.range.offset + length - 1}/${resource.byte_size}`,
+    );
+  } else {
+    headers.set("Content-Length", String(resource.byte_size));
+  }
+  setResourceContentHeaders(headers, resource);
+  if (options?.extraHeaders) {
+    for (const [name, value] of Object.entries(options.extraHeaders)) {
+      headers.set(name, value);
+    }
+  }
+  const payload = object.responseBlob instanceof Blob ? object.responseBlob : object.body;
+  return new Response(payload, {
+    headers,
+    status: byteRange.kind === "range" ? 206 : 200,
+  });
 };

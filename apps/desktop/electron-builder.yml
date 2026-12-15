@@ -19,15 +19,37 @@ fileAssociations:
     description: Open a Markdown document in EdgeEver
     role: Editor
 asar: true
+compression: maximum
+# Keep only locales matching EdgeEver's shipped UI languages. Include both
+# hyphenated (.pak on Windows/Linux) and underscored (.lproj on macOS) tags.
+electronLanguages:
+  - en
+  - en-US
+  - en-GB
+  - en_GB
+  - zh-CN
+  - zh_CN
+  - zh-TW
+  - zh_TW
+  - ja
+  - pl
+  - ru
+  - es
+  - es-419
+  - es_419
+  - de
+  - fr
 beforePack: ./scripts/prepare-backup-worker.cjs
-# Cross-platform master (1024). macOS uses the prebuilt full ICNS below so Dock
-# always receives ic10/ic14 instead of electron-builder's thin 512-only pack.
+# Cross-platform fallback master (1024). Each platform explicitly picks its
+# grid-appropriate asset below: macOS keeps the 824/1024 safe margin in
+# icon.icns, while Windows and Linux use the tighter 960/1024 icon-desktop.png.
 icon: assets/icon.png
 directories:
   output: ../../release/desktop
 files:
   - src/**
   - build/backup-worker.mjs
+  - build/connector-runtime.mjs
   - build/zip.js.LICENSE
   - package.json
   # Apply to application code and production dependencies. Keep executable JS,
@@ -39,6 +61,9 @@ files:
   # Zod's standard import/require exports use compiled JS/CJS; src is only
   # selected by its opt-in @zod/source development condition.
   - "!**/node_modules/zod/src/**"
+  # Bundled npm only runs install/upgrade commands for ACP adapters, not help/man pages.
+  - "!**/node_modules/npm/docs/**"
+  - "!**/node_modules/npm/man/**"
 extraResources:
   - from: ../../scripts
     to: mcp-bridge
@@ -55,6 +80,7 @@ extraResources:
     filter:
       - "trayTemplate.png"
       - "trayTemplate@2x.png"
+      - "tray.png"
   - from: assets
     to: .
     filter:
@@ -92,6 +118,7 @@ dmg:
     width: 720
     height: 480
 win:
+  icon: assets/icon-desktop.png
   target:
     - nsis
   artifactName: EdgeEver-${version}-windows-${arch}.${ext}
@@ -100,6 +127,7 @@ nsis:
   perMachine: false
   include: nsis/installer.nsh
 linux:
+  icon: assets/icon-desktop.png
   category: Utility
   syncDesktopName: true
   target:

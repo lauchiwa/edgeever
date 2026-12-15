@@ -151,7 +151,7 @@ test("direct provider rejection includes safe diagnostics and completes the fail
   const log = spyOn(console, "error").mockImplementation(() => {});
   try {
     await streamDirectCompanion(preparedTurn, {
-      fetch: async () => new Response(JSON.stringify({ error: { message: "private-key-secret private-note", type: "invalid_request_error" } }), { status: 404, headers: { "content-type": "application/json" } }),
+      fetch: async () => new Response(JSON.stringify({ error: { message: "invalid api key Bearer sk-live-abc123456789 provided for model private-note", type: "invalid_request_error" } }), { status: 404, headers: { "content-type": "application/json" } }),
       onEvent: event => events.push(event),
       executeTool: async () => { throw new Error("must not execute tools"); },
       checkpoint: async () => { throw new Error("must not checkpoint"); },
@@ -159,9 +159,9 @@ test("direct provider rejection includes safe diagnostics and completes the fail
     });
     expect(completed).toHaveLength(1);
     expect(completed[0].status).toBe("failed");
-    expect(events.at(-1)).toEqual({ type: "error", code: "companion_generation_failed", diagnostics: { reason: "http", status: 404 } });
-    expect(JSON.stringify(events)).not.toContain("private-key-secret");
-    expect(JSON.stringify(events)).not.toContain("private-note");
+    expect(events.at(-1)).toEqual({ type: "error", code: "companion_generation_failed", diagnostics: { reason: "http", status: 404, gatewayMessage: "invalid api key Bearer [redacted] provided for model private-note" } });
+    expect(JSON.stringify(events)).not.toContain("sk-live-abc123456789");
+    expect(JSON.stringify(events)).not.toContain("invalid_request_error");
     expect(log).not.toHaveBeenCalled();
   } finally { log.mockRestore(); }
 });
@@ -250,4 +250,73 @@ test("process text sealed before tool calls stays within the instance limit (#65
   expect(clipped.length).toBeLessThanOrEqual(COMPANION_PROCESS_MAX_CHARS);
   expect(clipped.endsWith("r".repeat(9000))).toBe(true);
   expect(clipCompanionProcess("short")).toBe("short");
+});
+
+test("tool execution generates UUIDs without crypto.randomUUID on plain HTTP (#961)", async () => {
+  const { streamDirectCompanion } = await import("./companion-direct-stream.ts");
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, "crypto", {
+    configurable: true,
+    value: {
+      getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
+    },
+  });
+  let step = 0;
+  const executedTools = [];
+  const events = [];
+  const completed = [];
+  try {
+    await streamDirectCompanion({
+      ...preparedTurn,
+      tools: [{
+        name: "create_table_memo",
+        description: "Create a table note",
+        inputSchema: { type: "object", properties: { title: { type: "string" } } },
+      }],
+    }, {
+      fetch: async () => {
+        step += 1;
+        if (step === 1) {
+          return new Response([
+            `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"create_table_memo","arguments":"{\\"title\\":\\"Dates\\"}"}}]}}]}`,
+            `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+            "data: [DONE]",
+            "",
+          ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+        }
+        return new Response([
+          `data: {"choices":[{"delta":{"content":"Created table."}}]}`,
+          `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+          "data: [DONE]",
+          "",
+        ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+      },
+      onEvent: (event) => events.push(event),
+      executeTool: async (body) => {
+        executedTools.push(body);
+        return {
+          result: { ok: true },
+          tools: [{ id: "tool-1", name: body.name, status: "done", effects: [] }],
+          todos: [],
+          questions: [],
+        };
+      },
+      checkpoint: async () => {},
+      complete: async (body) => {
+        completed.push(body);
+        return { turn: { ...preparedTurn.turn, ...body } };
+      },
+    });
+  } finally {
+    Object.defineProperty(globalThis, "crypto", {
+      configurable: true,
+      value: originalCrypto,
+    });
+  }
+  expect(executedTools).toHaveLength(1);
+  expect(executedTools[0].name).toBe("create_table_memo");
+  const runningToolsEvent = events.find((event) => event.type === "tools" && event.tools.some((item) => item.status === "running"));
+  expect(runningToolsEvent?.tools[0]?.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(completed).toHaveLength(1);
+  expect(completed[0]).toMatchObject({ status: "completed", response: "Created table." });
 });

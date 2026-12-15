@@ -604,7 +604,7 @@ for (const item of notebookQueue.filter((item) => item.kind === "memo.create" &&
 }
 const dependentUpdate = notebookQueue.find((item) => item.kind === "memo.update" && item.entityId === pendingNotes[0].id);
 await request("sync.outbox.fail", { id: dependentUpdate.id, version: dependentUpdate.version, error: "Memo not found", errorCode: "memo_not_found", retryable: false });
-const durableNotebook = { ...pendingNotebook, id: "nb_regression_durable" };
+const durableNotebook = { ...pendingNotebook, id: "nb_local_restored" };
 await request("sync.apply", { changes: [{ entityType: "notebook", operation: "upsert", entityId: durableNotebook.id, notebook: durableNotebook }] });
 // Force the final acknowledgement to fail after all remapping statements.
 // Every relationship and queue payload must roll back together.
@@ -628,6 +628,8 @@ inspectionDb.close();
 await request("sync.outbox.ack", { id: parentCreate.id, version: parentCreate.version, remoteNotebook: durableNotebook });
 const afterNotebooks = (await request("notebook.list")).notebooks;
 assert.ok(!afterNotebooks.some((notebook) => notebook.id === pendingNotebook.id));
+assert.equal(afterNotebooks.find((notebook) => notebook.id === durableNotebook.id).pendingCreation, false);
+assert.equal(afterNotebooks.find((notebook) => notebook.id === pendingChild.id).pendingCreation, true);
 assert.equal(afterNotebooks.find((notebook) => notebook.id === pendingChild.id).parentId, durableNotebook.id);
 const remappedQueue = (await request("sync.outbox.list", { limit: 200 })).items;
 assert.equal(remappedQueue.find((item) => item.entityId === pendingChild.id).payload.parentId, durableNotebook.id);
@@ -723,6 +725,20 @@ const mergedUpdate = (await request("sync.outbox.list", { limit: 200 })).items.f
 assert.equal(mergedUpdate.payload.expectedContentHash, cloudChainedMerge.contentHash, "an autosave must use the acknowledged merge's cloud base");
 assert.equal(mergedUpdate.payload.contentMarkdown, "edited immediately after merge sync");
 
+const todoCreated = (await request("memo.create", {
+  notebookId: inbox.id,
+  title: "Todo note",
+  contentMarkdown: "- [ ] Sidecar todo task",
+})).memo;
+const plainCreated = (await request("memo.create", {
+  notebookId: inbox.id,
+  title: "Plain note",
+  contentMarkdown: "No tasks here",
+})).memo;
+const todoMemos = (await request("memo.listTodoMemos")).memos;
+assert.ok(todoMemos.some((memo) => memo.id === todoCreated.id), "memo.listTodoMemos should include notes with task items");
+assert.ok(!todoMemos.some((memo) => memo.id === plainCreated.id), "memo.listTodoMemos should skip notes without task items");
+
 child.stdin.end();
 await new Promise((resolve) => child.once("close", resolve));
-console.log(JSON.stringify({ ok: true, checked: ["notebook.appearance.roundtrip-sync-rollback", "memo.create", "memo.list.search", "memo.list.untitled", "memo.list.noteKind", "memo.list.tag", "memo.list.subtree", "memo.update", "memo.update.coalesce", "memo.revisions", "memo.restoreRevision", "memo.revision.cache", "tag.rename", "memo.moveBatch", "memo.pinBatch", "memo.deleteBatch", "memo.restore", "memo.emptyTrash", "memo.merge", "template.cache", "template.create.payload", "template.delete", "storage.backup", "storage.backups", "storage.restore", "sync.apply.merge-page-order", "sync.apply.deleted-notebook", "sync.apply.renamed-inbox", "sync.outbox", "sync.outbox.notebook-remap", "sync.outbox.notebook-remap-rollback", "sync.outbox.retry", "sync.outbox.recoverMemoUpdate", "sync.outbox.discard", "notebook.delete.empty-tree", "notebook.delete.not-empty"] }));
+console.log(JSON.stringify({ ok: true, checked: ["notebook.appearance.roundtrip-sync-rollback", "memo.create", "memo.list.search", "memo.list.untitled", "memo.list.noteKind", "memo.list.tag", "memo.list.subtree", "memo.listTodoMemos", "memo.update", "memo.update.coalesce", "memo.revisions", "memo.restoreRevision", "memo.revision.cache", "tag.rename", "memo.moveBatch", "memo.pinBatch", "memo.deleteBatch", "memo.restore", "memo.emptyTrash", "memo.merge", "template.cache", "template.create.payload", "template.delete", "storage.backup", "storage.backups", "storage.restore", "sync.apply.merge-page-order", "sync.apply.deleted-notebook", "sync.apply.renamed-inbox", "sync.outbox", "sync.outbox.notebook-remap", "sync.outbox.notebook-remap-rollback", "sync.outbox.retry", "sync.outbox.recoverMemoUpdate", "sync.outbox.discard", "notebook.delete.empty-tree", "notebook.delete.not-empty"] }));

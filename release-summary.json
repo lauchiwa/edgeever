@@ -1,17 +1,29 @@
 {
-  "version": "2.36.1",
+  "version": "2.56.0",
   "changes": {
     "en-US": [
-      "Refined the collapsed editor outline's right-edge hover trigger zone, pointer safe-zone bridge, and enter/exit transitions for smoother hover previews.",
-      "Removed the floating attachment writeback button in the desktop app while keeping automatic background writeback after external editing."
+      "Added a per-account \"Hide from All notes\" option to each notebook's More and context menus, excluding its direct notes (including pinned notes) from All notes while keeping direct notebook access and global search unchanged (includes a new database migration; back up before upgrading). Thanks to @sivdead (#1061).",
+      "Added batch Word (.docx) import to Web and desktop with preflight checks and target notebook selection, preserving headings, paragraphs, embedded images, and basic tables. Thanks to @sivdead (#1062).",
+      "Added an opt-in \"Tap body to edit\" setting on Android and iOS that opens the editor directly at the tapped cursor position from read view while keeping the Edit button focused at the end of the note.",
+      "Added four time-based chapter sort options (recently updated, oldest updated, newest created, oldest created) to public notebook site settings to match workspace note list sorting. Thanks to @akang943578 (#1066).",
+      "Softened light-mode black tokens to charcoal across Web and desktop for more comfortable reading.",
+      "Redesigned the EdgeEver website with a clean editorial layout and improved technical SEO, structured data, and crawlability across locales."
     ],
     "zh-CN": [
-      "优化收起态编辑器大纲的右侧悬停触发区域、指针过渡安全区及展开/收起动效，使悬停预览更顺滑不易误触关闭。",
-      "移除桌面端右下角悬浮的附件回写状态按钮，同时保留外部编辑附件后的后台自动回写与同步。"
+      "笔记本的「更多」与右键菜单新增「从全部笔记中隐藏」开关，可按账号同步控制指定笔记本（含置顶笔记）不在「全部笔记」中显示，同时保留直接进入笔记本与全局搜索（包含新数据库迁移，升级前建议先备份）。感谢 @sivdead（#1061）。",
+      "Web 端与桌面端的「从其他应用导入」新增 Word（.docx）批量导入，支持预检与目标笔记本选择，保留标题层级、段落、内嵌图片与基本表格。感谢 @sivdead（#1062）。",
+      "Android 与 iOS 客户端的设置中新增默认关闭的「点击正文进入编辑」开关，开启后可在阅读视图点击正文任意位置直接落光标编辑，同时保留编辑按钮聚焦文末与标题点击定位。",
+      "公开笔记本站点设置新增按更新时间与创建时间排序的 4 种章节顺序（最近更新、最早更新、最近创建、最早创建），与工作区笔记列表排序保持一致。感谢 @akang943578（#1066）。",
+      "优化 Web 与桌面端浅色模式文字及强调色系，以柔和炭灰替代纯黑以提升阅读舒适度。",
+      "EdgeEver 官网改版为简洁留白的编辑风格，并优化多语言技术 SEO、结构化数据与收录可抓取性。"
     ],
     "ja": [
-      "折りたたみ時のエディターアウトラインについて、右端のホバー反応領域、ポインター安全領域、開閉トランジションを改善し、ホバープレビューをより滑らかにしました。",
-      "デスクトップ版の右下に表示されていた添付ファイル書き戻し用のフローティングボタンを削除し、外部編集後のバックグラウンド自動書き戻しは引き続き維持します。"
+      "ノートブックの「その他」および右クリックメニューにアカウント単位の「すべてのノートから非表示」オプションを追加しました（新しいデータベースマイグレーションを含みます）。",
+      "Web とデスクトップのインポート機能に Word（.docx）の一括インポートを追加し、見出し・段落・埋め込み画像・基本テーブルを保持できるようになりました。",
+      "Android と iOS の設定に「本文をタップして編集」オプション（初期設定オフ）を追加し、閲覧画面からタップした位置にカーソルを合わせて編集できるようになりました。",
+      "公開ノートブックサイト設定に更新日時・作成日時ベースの 4 つの章並び替え順を追加しました。",
+      "Web とデスクトップのライトモードの黒色トーンを柔らかなチャコールに調整し、視認性を高めました。",
+      "EdgeEver 公式サイトをシンプルなエディトリアルデザインに刷新し、多言語 SEO と構造化データを改善しました。"
     ]
   }
 }
