@@ -12,6 +12,7 @@ import { MergeDivider } from "./merge-divider";
 import { LeeefExcerptTimestamps } from "./leeef-excerpt-timestamps";
 import { PdfAttachment } from "./pdf-attachment";
 import { PluginEmbed } from "./plugin-embed";
+import { VideoEmbed } from "./video-embed";
 import { EmptyExternalLink } from "./empty-external-link";
 import { EdgeEverLink } from "./editor-link";
 import { EdgeEverInlineMarkdownEdit } from "./inline-markdown-edit";
@@ -30,6 +31,7 @@ export type CreateEdgeEverDocumentExtensionsOptions = {
   pluginEmbed?: AnyExtension | false;
   /** Editors pass a NodeView variant of `SecretBlock`; the schema must stay the same. */
   secretBlock?: AnyExtension;
+  videoEmbed?: AnyExtension | false;
   table?: Parameters<typeof TableKit.configure>[0];
   markdown?: boolean;
 };
@@ -66,6 +68,7 @@ export const createEdgeEverDocumentExtensions = (
   LeeefExcerptTimestamps,
   ...createEdgeEverDetailsExtensions(),
   ...withOptional(options.pluginEmbed, PluginEmbed),
+  ...withOptional(options.videoEmbed, VideoEmbed),
   ...options.mathematics,
   MathCodeFence,
   options.secretBlock ?? SecretBlock,

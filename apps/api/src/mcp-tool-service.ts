@@ -109,6 +109,8 @@ import {
   parseResourceIds,
   preparePendingResourceBinding,
 } from "./pending-resource-service";
+import { createResourceDownloadUrl } from "./resource-download-service";
+import { readWorkspaceResource } from "./resource-read-service";
 import { restoreMissingDefaultAiPrompts } from "./ai-prompt-seed";
 import {
   getAiPromptTemplateRow,
@@ -1050,6 +1052,28 @@ const callMcpToolUnredacted = async (
     case "list_resources": {
       assertScope(auth, "read:resources");
       return await listResourcesForMcp(c.env.storage.db, auth.workspaceId, clampNumber(Number(args.limit ?? 100), 1, 500), notebookAccess);
+    }
+    case "read_resource": {
+      assertScope(auth, "read:resources");
+      return await readWorkspaceResource(
+        c,
+        auth,
+        {
+          resourceId: getRequiredString(args.resourceId, "resourceId"),
+          offset: args.offset,
+          maxBytes: args.maxBytes,
+        },
+        notebookAccess,
+      );
+    }
+    case "create_resource_download_url": {
+      assertScope(auth, "read:resources");
+      return await createResourceDownloadUrl(
+        c,
+        auth,
+        getRequiredString(args.resourceId, "resourceId"),
+        notebookAccess,
+      );
     }
     case "list_memo_revisions": {
       assertScope(auth, "read:memos");
