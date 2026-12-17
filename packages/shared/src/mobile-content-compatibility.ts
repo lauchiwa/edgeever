@@ -3,6 +3,7 @@ import type { TiptapDoc, TiptapMark, TiptapNode, TiptapTextNode } from "./conten
 import { FILE_ATTACHMENT_NODE_TYPE } from "./file-attachment";
 import { PDF_ATTACHMENT_NODE_TYPE } from "./pdf-attachment";
 import { PLUGIN_EMBED_NODE_TYPE } from "./plugin-embed";
+import { VIDEO_EMBED_NODE_TYPE } from "./video-embed";
 import { EMPTY_EXTERNAL_LINK_NODE_TYPE } from "./empty-external-link";
 import { SECRET_BLOCK_NODE_TYPE, secretBlockPlaceholderText } from "./secret-block";
 import type { SupportedLocale } from "./i18n/locales";
@@ -64,6 +65,7 @@ const MARKDOWN_EDITOR_NODE_TYPES = new Set<string>([
   PDF_ATTACHMENT_NODE_TYPE,
   PLUGIN_EMBED_NODE_TYPE,
   SECRET_BLOCK_NODE_TYPE,
+  VIDEO_EMBED_NODE_TYPE,
 ]);
 
 const INLINE_PARENT_TYPES = new Set<string>(["paragraph", "heading"]);
